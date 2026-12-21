@@ -1,75 +1,70 @@
 # SingleHanded
 
-A 24-hour one-hand Pebble watchface for round Pebble watches. One hand, one rotation per day.
+One hand, one turn per day. Five designs in one watchface for **Pebble Time Round** (Chalk, 180 × 180) and **Time Round 2** (Gabbro, 260 × 260).
 
-## Concept
+[Install SingleHanded from the Pebble Appstore](https://apps.repebble.com/69d3225fb11d3300099f6ac7)
 
-Time read to the nearest ~15 minutes. The face is a 24-hour clock with 12 (noon) at the top and 0/24 (midnight) at the bottom. The full dial shows a live day/night arc — white where the sun is up, black where it isn't. Hours with rain are overlaid in blue. A thin red hand spans the full dial.
+Open **SingleHanded → Settings → Dial** in the Pebble phone app, choose a design and tap **Save**. You can also switch between 12- and 24-hour numerals or hide the forecast. The watch remembers your choice.
 
-## Designs
+| Rain rim · Probability | Rainfall · Intensity |
+| :---: | :---: |
+| ![A thin band of blue around the full day and night dial](screenshots/gabbro-4.png) | ![Quarter-hour bars grow inward with heavier rain](screenshots/gabbro-5.png) |
+| Five shades show the chance of precipitation. | Thicker bars mean heavier rain and showers. |
 
-This watchface has two visual styles, managed on separate branches:
+Both rims show **96 quarter-hour intervals**. Rain rim starts at 10%, 30%, 50%, 70% and 90%, getting darker as the chance increases. Rainfall uses 15 nonzero levels with a square-root scale so drizzle stays visible. The thickest bar represents 10 mm/h or more. [Open-Meteo](https://open-meteo.com/en/docs) interpolates hourly data in some regions.
 
-- **Design #1** (`main`) — full-face day/night fill, red hand, numerals inside tick marks
-- **Design #2** (`one-hand-24h-design-2`) — outer ring day/night, black tapered hand, numerals on the outer edge, tick marks inside, AM/PM labels
+| #1 · Full dial | #2 · Outer ring | #3 · Tides |
+| :---: | :---: | :---: |
+| ![Red hand, full daylight dial and blue rain sectors](screenshots/gabbro-1.png) | ![Tapered hand and a slim blue rain ring](screenshots/gabbro-2.png) | ![Variable-width sea level bars around a white dial](screenshots/gabbro-3.png) |
 
-## Features
+Version 1.5.0 updates the original SingleHanded #1 in place. Earlier standalone installations of #2 and #3 remain separate. All screenshots use the Time Round 2 at its native 260 × 260 resolution with simulated forecasts.
 
-- **Single 24h hand** — red, edge-to-edge, completes one full rotation per day
-- **Dynamic sunrise/sunset arc** — white daytime, black nighttime, fetched from the [Open-Meteo API](https://open-meteo.com) for your actual location
-- **Rain overlay** — hours with >50% precipitation probability shown as light blue (day) or dark blue (night) arcs. Toggleable in settings.
-- **Location-aware** — JS companion gets GPS from your phone on launch, fetches today's sunrise/sunset and hourly precipitation from Open-Meteo, and sends everything to the watch. Falls back to defaults if unavailable. All values persist across restarts.
-- **Settings page** — toggle 12h numeral mode and rain overlay from your phone
-- **12h numeral mode** — optional setting to show 1-12 twice instead of 0-23 (AM vs PM by which side of the dial the hand is on)
-- **Auto-inverting labels** — hour numerals and tick marks flip between black and white to stay readable against the day/night background, with outlines at boundaries
-- **Battery-friendly** — redraws once per minute
+## Reading the dial
 
-## Platforms
+**Midnight** sits at the bottom, **6 am** on the left, **noon** at the top and **6 pm** on the right. The hand advances once a minute. Switching to 12-hour numerals changes only the labels.
 
-- **Chalk** — Pebble Time Round (180x180)
-- **Gabbro** — Pebble Time Round 2 (260x260)
+- **Daylight** appears in white, night in black. The grey wedges mark estimated civil twilight, when the sun is between the horizon and 6° below it.
+- **Rain** appears in blue on #1 and #2. Light blue means a 30–50% chance of precipitation, medium blue 51–79% and dark blue 80% or higher. Clear space means less than 30%.
+- **Battery** wraps around the centre pin. The arc turns red at 20% or below.
+- **Flick your wrist** to see the exact time, date and battery percentage for six seconds. Tap again to dismiss the details early. On #3 you also get the next estimated high and low.
 
-## Building
+<p align="center">
+  <img src="screenshots/gabbro-detail-1.png" width="260" height="260" alt="Time above the hand and date below it on the full dial">
+  <img src="screenshots/gabbro-detail.png" width="260" height="260" alt="Wrist flick on Time Round 2 showing the time, date, battery and next high and low water">
+</p>
 
-Requires the [Pebble SDK](https://developer.rebble.io/developer.pebble.com/sdk/index.html).
+## Tides
 
-```sh
-pebble build
-pebble install --emulator gabbro
-# or on device:
-pebble install --phone <IP>
-```
+The blue bars on #3 show hourly sea levels relative to the day’s range. Thicker bars mean higher water. The wrist view shows **H** for the next high and **L** for the next low in local 24-hour time. A **+** marks tomorrow.
 
-## Emulator testing
+The [Open-Meteo Marine API](https://open-meteo.com/en/docs/marine-weather-api) provides modeled sea level including tides and atmospheric effects. We estimate turning times from adjacent hourly samples. The model can miss local harbour conditions. **Use official tide tables for navigation and coastal safety.**
 
-The emulator has no phone connection, so sunrise/sunset and rain data won't arrive via AppMessage. To test, edit the defaults in `src/c/24h.c` and rebuild:
+## Setup and troubleshooting
 
-```c
-#define DEFAULT_SUNRISE_MIN  392      // 6:32 AM
-#define DEFAULT_SUNSET_MIN   1164     // 7:24 PM
-#define DEFAULT_RAIN_HOURS   0x007F00 // rain hours 8-14
-```
+Allow location and forecast access in the Pebble phone app. Open watchface settings to choose 12-hour numerals or hide the forecast. The phone sends coordinates rounded to three decimal places to [Open-Meteo](https://open-meteo.com/) for local daylight and weather. Only #3 also contacts the marine service.
 
-The rain bitmask is a 24-bit integer where bit N corresponds to hour N. Some useful test values:
+The forecast refreshes on launch and every three hours, including midnight. The watch retries hourly when overdue. An **orange !** means data is missing, from another day or at least six hours old. Flick your wrist to see **Check Settings** below the date. The watch keeps the previous dial and hides stale tide times. Check phone connectivity and permissions, then reopen the face for a fresh sync. Before the first successful daylight update the defaults are 05:30 and 19:15.
 
-| Value | Hours | Description |
-|-------|-------|-------------|
-| `0x007F00` | 8-14 | Morning through early afternoon |
-| `0x03FC00` | 10-17 | Midday into evening |
-| `0x00F00F` | 0-3, 12-15 | Two blocks (night + day) |
-| `0xFFFFFF` | 0-23 | Rain all day |
+## Build the watchface
 
-Reset `DEFAULT_RAIN_HOURS` to `0` before shipping.
-
-You can also use `take-screenshots.sh` to automate screenshot capture:
+Install [Pebble SDK](https://developer.repebble.com/sdk/) 4.44 and Pebble Tool 5.5.0. Python 3 stages the build. Node.js runs the forecast tests.
 
 ```sh
-./take-screenshots.sh           # defaults to 10:10
-./take-screenshots.sh 14:30:00  # custom time
+python3 build.py
+node tests/forecast.js
+pebble install --emulator chalk build/release/SingleHanded-1.5.0.pbw
 ```
 
-## Implementation notes
+The single package includes both round platforms. Use `gabbro` for the larger emulator. To install over a [Developer Connection](https://developer.repebble.com/guides/tools-and-resources/developer-connection/), replace `--emulator chalk` with `--phone <IP>` for LAN testing.
 
-Sunrise, sunset, and hourly precipitation probability come from the [Open-Meteo API](https://open-meteo.com) (free, no API key). The JS companion requests them once on launch using the phone's GPS coordinates, collapses the 24 hourly precipitation probabilities into a single bitmask (bit set if >50%), and sends everything to the watch via AppMessage.
+| File | Purpose |
+| --- | --- |
+| [package.json](package.json) | App identity, permissions and message keys |
+| [build.py](build.py) | Stage the release and verify package metadata and binaries |
+| [src/c/24h.c](src/c/24h.c) | Dial, gestures, cached forecasts and refresh schedule |
+| [src/pkjs/index.js](src/pkjs/index.js) | Location, network requests, settings and watch messages |
+| [src/pkjs/forecast.js](src/pkjs/forecast.js) | Civil twilight, rain bands and sea level estimates |
 
-Settings are stored in persistent storage and can be updated via AppMessage: `KEY_SUNRISE`, `KEY_SUNSET`, `KEY_USE_12H`, `KEY_RAIN_HOURS`, `KEY_SHOW_RAIN`.
+The release defaults to Full dial. Only the screenshot fixtures use a fixed design. The old design branches remain available for history.
+
+Run `./take-screenshots.sh` on macOS to capture both emulator sizes at 10:10, or pass a time such as `14:30:00`. It uses simulated data in `build/demo/` and leaves the release packages untouched. Only distribute packages from `build/release/`.

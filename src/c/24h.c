@@ -1,254 +1,373 @@
 #include <pebble.h>
+#include "design.h"
 
-// ---- Persistent storage & AppMessage keys -----------------------------------
-#define PKEY_SUNRISE    1
-#define PKEY_SUNSET     2
-#define PKEY_USE_12H    3
-#define PKEY_RAIN_HOURS 4
-#define PKEY_SHOW_RAIN  5
-#define KEY_SUNRISE     0
-#define KEY_SUNSET      1
-#define KEY_USE_12H     2
-#define KEY_RAIN_HOURS  3
-#define KEY_SHOW_RAIN   4
+// Keep the old sunrise, sunset, numeral and overlay preferences. Never
+// interpret an old rain bitmask or packed wave heights as a new forecast.
+enum { RISE = 1, SET = 2, USE_12H = 3, OVERLAY = 5, FACE = 21, FORECAST = 22 };
+typedef struct {
+  uint32_t levels[12];
+  int32_t synced, twilight;
+  char highs[48], lows[48];
+} Forecast;
 
-#define DEFAULT_SUNRISE_MIN  330    // 5:30 AM
-#define DEFAULT_SUNSET_MIN   1155   // 7:15 PM
-#define DEFAULT_RAIN_HOURS   0
+static Window *window;
+static Layer *canvas;
+static AppTimer *detail_timer;
+static Forecast forecast;
+static int rise = 330, sunset = 1155;
+enum { FULL = 1, RING, TIDES, RIM, RAINFALL };
+static int design = DEFAULT_DESIGN;
+static bool use12, overlay = true;
 
-static Window   *s_window;
-static Layer    *s_canvas_layer;
-static int32_t   s_sunrise_min   = DEFAULT_SUNRISE_MIN;
-static int32_t   s_sunset_min    = DEFAULT_SUNSET_MIN;
-static int32_t   s_sunrise_angle = 0;
-static int32_t   s_sunset_angle  = 0;
-static bool      s_use_12h       = false;
-static bool      s_show_rain     = true;
-static uint32_t  s_rain_hours    = DEFAULT_RAIN_HOURS;
-
-// ---- Angle helpers ----------------------------------------------------------
-// Noon (12:00 local) = top = 0; Midnight = bottom = TRIG_MAX_ANGLE/2
-static int32_t minutes_to_angle(int local_min) {
-  int adj = (local_min + 12 * 60) % (24 * 60);
-  return (int32_t)((int64_t)TRIG_MAX_ANGLE * adj / (24 * 60));
+static bool full_dial(void) {
+  return design != RING && design != TIDES;
 }
 
-static int32_t hour_to_angle(int h) {
-  return (int32_t)((int64_t)TRIG_MAX_ANGLE * ((h + 12) % 24) / 24);
+static int rim_width(int r) {
+  if (!overlay) return 0;
+  if (design == RIM) return r < 110 ? 6 : 8;
+  if (design == RAINFALL) return r < 110 ? 13 : 18;
+  return 0;
 }
 
-static bool angle_in_arc(int32_t angle, int32_t start, int32_t end) {
-  angle = ((angle % TRIG_MAX_ANGLE) + TRIG_MAX_ANGLE) % TRIG_MAX_ANGLE;
-  start = ((start % TRIG_MAX_ANGLE) + TRIG_MAX_ANGLE) % TRIG_MAX_ANGLE;
-  end   = ((end   % TRIG_MAX_ANGLE) + TRIG_MAX_ANGLE) % TRIG_MAX_ANGLE;
-  return (start <= end)
-    ? (angle >= start && angle <= end)
-    : (angle >= start || angle <= end);
+static int battery;
+
+static int32_t angle(int minute) {
+  return ((minute + 2160) % 1440) * TRIG_MAX_ANGLE / 1440;
 }
 
-static void update_sun_angles(void) {
-  s_sunrise_angle = minutes_to_angle(s_sunrise_min);
-  s_sunset_angle  = minutes_to_angle(s_sunset_min);
+static bool daytime(int minute) {
+  return rise < sunset ? minute >= rise && minute < sunset : minute >= rise || minute < sunset;
 }
 
-// ---- Drawing ----------------------------------------------------------------
-static void canvas_update_proc(Layer *layer, GContext *ctx) {
-  GRect  bounds = layer_get_bounds(layer);
-  int    w      = bounds.size.w;
-  int    h      = bounds.size.h;
-  GPoint center = GPoint(w / 2, h / 2);
-  int    radius = w / 2;
+static GPoint point(GPoint center, int radius, int minute) {
+  int32_t a = angle(minute);
+  return GPoint(center.x + radius * sin_lookup(a) / TRIG_MAX_RATIO,
+                center.y - radius * cos_lookup(a) / TRIG_MAX_RATIO);
+}
 
-  int32_t sunrise_angle = s_sunrise_angle;
-  int32_t sunset_angle  = s_sunset_angle;
-
-  time_t     now   = time(NULL);
-  struct tm *local = localtime(&now);
-
-  // Background: full white (day), then paint the night arc black.
-  graphics_context_set_fill_color(ctx, GColorWhite);
-  graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, 0, TRIG_MAX_ANGLE);
-
-  graphics_context_set_fill_color(ctx, GColorBlack);
-  if (sunset_angle <= sunrise_angle) {
-    graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, sunset_angle, sunrise_angle);
-  } else {
-    graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, sunset_angle, TRIG_MAX_ANGLE);
-    graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, 0, sunrise_angle);
+static void arc(GContext *ctx, GRect box, int width, int from, int to, GColor color) {
+  int32_t a = angle(from), b = angle(to);
+  graphics_context_set_fill_color(ctx, color);
+  if (to - from == 1440) {
+    graphics_fill_radial(ctx, box, GOvalScaleModeFitCircle, width, 0, TRIG_MAX_ANGLE);
+    return;
   }
+  if (a > b) {
+    graphics_fill_radial(ctx, box, GOvalScaleModeFitCircle, width, a, TRIG_MAX_ANGLE);
+    a = 0;
+  }
+  if (b > a) graphics_fill_radial(ctx, box, GOvalScaleModeFitCircle, width, a, b);
+}
 
-  if (s_show_rain) {
-    for (int rh = 0; rh < 24; rh++) {
-      if (!(s_rain_hours & (1 << rh))) continue;
-      bool cur_day = angle_in_arc(hour_to_angle(rh), sunrise_angle, sunset_angle);
-      int run_start = rh;
-      while (rh < 23 && (s_rain_hours & (1 << (rh + 1)))) {
-        bool next_day = angle_in_arc(hour_to_angle(rh + 1), sunrise_angle, sunset_angle);
-        if (next_day != cur_day) break;
-        rh++;
+static void text(GContext *ctx, const char *str, GFont font, GRect rect, GColor color) {
+  graphics_context_set_text_color(ctx, color);
+  graphics_draw_text(ctx, str, font, rect, GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+}
+
+static void dial(GContext *ctx, GRect bounds, GPoint center, int r) {
+  int width = full_dial() ? r : 38;
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_circle(ctx, center, r);
+  arc(ctx, bounds, width, sunset, rise, GColorBlack);
+  int night = (rise - sunset + 1440) % 1440;
+  int twilight = forecast.twilight < night / 2 ? forecast.twilight : night / 2;
+  arc(ctx, bounds, width, rise - twilight, rise, GColorDarkGray);
+  arc(ctx, bounds, width, sunset, sunset + twilight, GColorDarkGray);
+
+  int rim = rim_width(r);
+  if (rim) {
+    const GColor blues[] = { GColorClear, GColorCeleste, GColorElectricBlue,
+                             GColorPictonBlue, GColorBlueMoon, GColorCobaltBlue };
+    for (int i = 0; i < 96; i++) {
+      int value = (forecast.levels[i / 8] >> ((i % 8) * 4)) & 15;
+      if (!value) continue;
+      int start = i * 15;
+      int thickness = design == RIM ? rim : 1 + (value * (rim - 1) + 7) / 15;
+      GColor color = design == RIM ? blues[value > 5 ? 5 : value] : GColorPictonBlue;
+      while (i < 95) {
+        int next = i + 1;
+        if (((forecast.levels[next / 8] >> ((next % 8) * 4)) & 15) != (uint32_t)value) break;
+        i++;
       }
-      int32_t a0 = hour_to_angle(run_start);
-      int32_t a1 = hour_to_angle(rh + 1);
-      graphics_context_set_fill_color(ctx, cur_day ? GColorPictonBlue : GColorOxfordBlue);
-      if (a0 <= a1) {
-        graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, a0, a1);
+      arc(ctx, bounds, thickness, start, (i + 1) * 15, color);
+    }
+  } else if (overlay) {
+    GRect band = design == FULL ? bounds : grect_inset(bounds, GEdgeInsets(33));
+    for (int h = 0; h < 24; h++) {
+      int value = (forecast.levels[h / 8] >> (4 * (h % 8))) & 15;
+      if (!value) continue;
+      int from = h * 60;
+      if (design == TIDES) {
+        // Keep room for the high/low labels on the 180px dial.
+        int thickness = detail_timer && r < 110 ? 1 + value / 3 : value + 2;
+        arc(ctx, band, thickness, from, from + 60, daytime(from) ? GColorPictonBlue : GColorOxfordBlue);
       } else {
-        graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, a0, TRIG_MAX_ANGLE);
-        graphics_fill_radial(ctx, bounds, GOvalScaleModeFitCircle, radius, 0, a1);
+        GColor blue = value == 1 ? GColorCeleste : value == 2 ? GColorPictonBlue : GColorBlueMoon;
+        // Leave the outer edge of the full dial clear for daylight and twilight.
+        GRect rain = design == FULL ? grect_inset(band, GEdgeInsets(14)) : band;
+        // A single arc avoids fine seams between equal adjacent hours.
+        while (h < 23) {
+          int next = h + 1;
+          int level = (forecast.levels[next / 8] >> (4 * (next % 8))) & 15;
+          if (level != value) break;
+          h++;
+        }
+        arc(ctx, rain, design == FULL ? r - 14 : 10, from, (h + 1) * 60, blue);
       }
     }
   }
 
-  // 24 tick marks
-  for (int i = 0; i < 24; i++) {
-    int32_t angle    = hour_to_angle(i);
-    int     tick_len = (i % 6 == 0) ? 12 : (i % 3 == 0) ? 8 : 5;
-    int     r_outer  = radius - 1;
-    int     r_inner  = r_outer - tick_len;
-
-    GPoint outer = GPoint(
-      center.x + (r_outer * sin_lookup(angle)) / TRIG_MAX_RATIO,
-      center.y - (r_outer * cos_lookup(angle)) / TRIG_MAX_RATIO
-    );
-    GPoint inner = GPoint(
-      center.x + (r_inner * sin_lookup(angle)) / TRIG_MAX_RATIO,
-      center.y - (r_inner * cos_lookup(angle)) / TRIG_MAX_RATIO
-    );
-
-    bool is_day = angle_in_arc(angle, sunrise_angle, sunset_angle);
-    graphics_context_set_stroke_color(ctx, is_day ? GColorBlack : GColorWhite);
-    graphics_context_set_stroke_width(ctx, (i % 6 == 0) ? 2 : 1);
-    graphics_draw_line(ctx, outer, inner);
-  }
-
-  // Numerals
-  GFont font_major = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
-  GFont font_minor = fonts_get_system_font(FONT_KEY_FONT_FALLBACK);
-
-  for (int i = 0; i < 24; i++) {
-    int32_t angle    = hour_to_angle(i);
-    bool    is_major = (i % 6 == 0);
-    int     nr       = radius - (is_major ? 22 : 19);
-
-    GPoint pos = GPoint(
-      center.x + (nr * sin_lookup(angle)) / TRIG_MAX_RATIO,
-      center.y - (nr * cos_lookup(angle)) / TRIG_MAX_RATIO
-    );
-
-    bool is_day = angle_in_arc(angle, sunrise_angle, sunset_angle);
-    GColor fg      = is_day ? GColorBlack : GColorWhite;
-    GColor outline = is_day ? GColorWhite : GColorBlack;
-
-    int display_h = s_use_12h ? (i % 12 == 0 ? 12 : i % 12) : i;
-    char num_str[4];
-    snprintf(num_str, sizeof(num_str), "%d", display_h);
-    GFont font = is_major ? font_major : font_minor;
-    GRect text_rect = GRect(pos.x - 11, pos.y - 9, 22, 16);
-
-    graphics_context_set_text_color(ctx, outline);
+  GFont small = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  for (int m = 0; m < 1440; m += design == FULL ? 60 : 15) {
+    bool major = m % 360 == 0;
+    int outer = r - (full_dial() ? rim + 1 : 18);
+    int len = design >= RIM ? (major ? 10 : m % 60 == 0 ? 6 : m % 30 == 0 ? 4 : 2) : design == FULL ? (major ? 12 : m % 180 == 0 ? 8 : 5)
+                          : (m % 60 == 0 ? 14 : m % 30 == 0 ? 10 : 5);
+    GColor fg = daytime(m) ? GColorBlack : GColorWhite;
+    GColor bg = daytime(m) ? GColorWhite : GColorBlack;
+    graphics_context_set_stroke_color(ctx, fg);
+    graphics_context_set_stroke_width(ctx, full_dial() && major ? 2 : 1);
+    graphics_draw_line(ctx, point(center, outer, m), point(center, outer - len, m));
+    if (m % 60) continue;
+    int hour = m / 60;
+    char label[12];
+    snprintf(label, sizeof label, "%d", use12 ? (hour + 11) % 12 + 1 : hour);
+    GPoint p = point(center, r - (full_dial() ? rim + (major ? 22 : 19) : 8), m);
+    GFont font = !full_dial() ? small : fonts_get_system_font(major ? FONT_KEY_GOTHIC_14_BOLD : FONT_KEY_FONT_FALLBACK);
     for (int dx = -1; dx <= 1; dx++) {
       for (int dy = -1; dy <= 1; dy++) {
-        if (dx == 0 && dy == 0) continue;
-        GRect r = GRect(text_rect.origin.x + dx, text_rect.origin.y + dy,
-                        text_rect.size.w, text_rect.size.h);
-        graphics_draw_text(ctx, num_str, font, r,
-                           GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+        if (dx || dy) text(ctx, label, font, GRect(p.x-11+dx, p.y-9+dy, 22, 18), bg);
       }
     }
-    graphics_context_set_text_color(ctx, fg);
-    graphics_draw_text(ctx, num_str, font, text_rect,
-                       GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    text(ctx, label, font, GRect(p.x-11, p.y-9, 22, 18), fg);
   }
+  if (!full_dial() && !detail_timer) {
+    int offset = (r - 48) * 2 / 3;
+    text(ctx, "AM", small, GRect(center.x-offset-12, center.y-8, 24, 18), GColorDarkGray);
+    text(ctx, "PM", small, GRect(center.x+offset-12, center.y-8, 24, 18), GColorDarkGray);
+  }
+}
 
-  // Single 24h hand — thin line from center to edge
-  int32_t hand_angle = minutes_to_angle(local->tm_hour * 60 + local->tm_min);
-  int     hand_len   = radius - 1;
-  int     tail_len   = 12;
-
-  GPoint hand_tip = GPoint(
-    center.x + (hand_len * sin_lookup(hand_angle)) / TRIG_MAX_RATIO,
-    center.y - (hand_len * cos_lookup(hand_angle)) / TRIG_MAX_RATIO
-  );
-  GPoint hand_tail = GPoint(
-    center.x - (tail_len * sin_lookup(hand_angle)) / TRIG_MAX_RATIO,
-    center.y + (tail_len * cos_lookup(hand_angle)) / TRIG_MAX_RATIO
-  );
-
-  graphics_context_set_stroke_color(ctx, GColorRed);
+static void hand(GContext *ctx, GPoint center, int r, int minute) {
+  GPoint tip = point(center, r - (full_dial() ? rim_width(r) + 1 : 18), minute);
+  GPoint tail = point(center, -13, minute);
+  GColor ink = full_dial() ? GColorRed : GColorBlack;
+  graphics_context_set_fill_color(ctx, ink);
+  if (!full_dial()) {
+    GPoint pts[] = {tip, point(center, 4, minute + 360), tail, point(center, 4, minute - 360)};
+    GPath *path = gpath_create(&(GPathInfo){ .num_points = 4, .points = pts });
+    if (path) {
+      gpath_draw_filled(ctx, path);
+      gpath_destroy(path);
+    }
+  }
+  graphics_context_set_stroke_color(ctx, ink);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_draw_line(ctx, hand_tail, hand_tip);
-
-  graphics_context_set_fill_color(ctx, GColorRed);
-  graphics_fill_circle(ctx, center, 3);
+  graphics_draw_line(ctx, tail, tip);
+  if (!full_dial() && !daytime(minute)) {
+    graphics_context_set_stroke_color(ctx, GColorWhite);
+    graphics_draw_line(ctx, point(center, r - 37, minute), tip);
+  }
+  graphics_fill_circle(ctx, center, full_dial() ? 3 : 5);
+  GRect pin = GRect(center.x - 9, center.y - 9, 18, 18);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_context_set_stroke_color(ctx, GColorLightGray);
+  graphics_draw_circle(ctx, center, 9);
+  graphics_context_set_stroke_color(ctx, battery <= 20 ? GColorRed : GColorDarkGreen);
+  if (battery) graphics_draw_arc(ctx, pin, GOvalScaleModeFitCircle, 0, TRIG_MAX_ANGLE * battery / 100);
 }
 
-// ---- AppMessage -------------------------------------------------------------
-static void inbox_received(DictionaryIterator *iter, void *context) {
-  Tuple *sr_t = dict_find(iter, KEY_SUNRISE);
-  Tuple *ss_t = dict_find(iter, KEY_SUNSET);
-  if (sr_t) { s_sunrise_min = sr_t->value->int32; persist_write_int(PKEY_SUNRISE, s_sunrise_min); }
-  if (ss_t) { s_sunset_min  = ss_t->value->int32; persist_write_int(PKEY_SUNSET,  s_sunset_min); }
-
-  Tuple *mode_t = dict_find(iter, KEY_USE_12H);
-  if (mode_t) { s_use_12h = (mode_t->value->int32 != 0); persist_write_bool(PKEY_USE_12H, s_use_12h); }
-
-  Tuple *show_rain_t = dict_find(iter, KEY_SHOW_RAIN);
-  if (show_rain_t) { s_show_rain = (show_rain_t->value->int32 != 0); persist_write_bool(PKEY_SHOW_RAIN, s_show_rain); }
-
-  Tuple *rain_t = dict_find(iter, KEY_RAIN_HOURS);
-  if (rain_t) { s_rain_hours = (uint32_t)rain_t->value->int32; persist_write_int(PKEY_RAIN_HOURS, (int32_t)s_rain_hours); }
-
-  if (sr_t || ss_t) update_sun_angles();
-  layer_mark_dirty(s_canvas_layer);
+// Sorted local minutes, with tomorrow's events starting at 1440.
+static int next_event(const char *list, int now) {
+  if (!*list) return -1;
+  int value = 0;
+  while (*list) {
+    if (*list == ',') {
+      if (value >= now) return value;
+      value = 0;
+    } else value = value * 10 + *list - '0';
+    list++;
+  }
+  return value >= now ? value : -1;
 }
 
-// ---- Tick -------------------------------------------------------------------
-static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
-  layer_mark_dirty(s_canvas_layer);
+// A one-pixel outline keeps the dial visible behind the wrist-flick labels.
+static void detail_label(GContext *ctx, const char *label, GFont font, int x, int y, GColor ink) {
+  GColor outline = gcolor_equal(ink, GColorWhite) ? GColorBlack : GColorWhite;
+  for (int dx = -1; dx <= 1; dx++) {
+    for (int dy = -1; dy <= 1; dy++) {
+      if (dx || dy) text(ctx, label, font, GRect(x-60+dx, y+dy, 120, 34), outline);
+    }
+  }
+  text(ctx, label, font, GRect(x-60, y, 120, 34), ink);
 }
 
-// ---- Window -----------------------------------------------------------------
-static void prv_window_load(Window *window) {
-  Layer *root   = window_get_root_layer(window);
-  GRect  bounds = layer_get_bounds(root);
-  s_canvas_layer = layer_create(bounds);
-  layer_set_update_proc(s_canvas_layer, canvas_update_proc);
-  layer_add_child(root, s_canvas_layer);
+static void details(GContext *ctx, GPoint center, struct tm *local, bool stale) {
+  int x = center.x, y = center.y;
+  bool compact = x < 110;
+  GFont small = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  GFont clock = fonts_get_system_font(compact ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_28_BOLD);
+  GFont date = compact ? small : fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GColor lower = full_dial() ? GColorWhite : GColorBlack;
+  char line[32];
+  strftime(line, sizeof line, use12 ? "%I:%M %p" : "%H:%M", local);
+  detail_label(ctx, line, clock, x, y - (compact ? 35 : 50), GColorBlack);
+  strftime(line, sizeof line, compact ? "%d %b" : "%a %d %b", local);
+  detail_label(ctx, line, date, x, y + (compact ? 10 : 17), lower);
+  snprintf(line, sizeof line, "%d%%", battery);
+  detail_label(ctx, line, small, x - (compact ? 27 : 44), y-9, lower);
+  if (stale) {
+    detail_label(ctx, "Check Settings", small, x, y + (compact ? 26 : 42), lower);
+  } else if (design == TIDES && overlay) {
+    int now = local->tm_hour * 60 + local->tm_min;
+    for (int i = 0; i < 2; i++) {
+      int t = next_event(i ? forecast.lows : forecast.highs, now);
+      if (t < 0) continue;
+      snprintf(line, sizeof line, "%s %02d:%02d%s", i ? "L" : "H", t / 60 % 24, t % 60, t >= 1440 ? "+" : "");
+      detail_label(ctx, line, small, x + (i ? 1 : -1) * (compact ? 25 : 32),
+                   y + (compact ? 23 : 42), GColorBlack);
+    }
+  }
 }
 
-static void prv_window_unload(Window *window) {
-  layer_destroy(s_canvas_layer);
+static void draw(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  GPoint center = grect_center_point(&bounds);
+  time_t now = time(NULL);
+  struct tm synced = *localtime(&forecast.synced);
+  struct tm *local = localtime(&now);
+  bool stale = !DEMO && (!forecast.synced || now < forecast.synced || now - forecast.synced >= 6 * 3600 ||
+               synced.tm_yday != local->tm_yday);
+  dial(ctx, bounds, center, bounds.size.w / 2);
+  hand(ctx, center, bounds.size.w / 2, local->tm_hour * 60 + local->tm_min);
+  if (stale && !detail_timer) {
+    GPoint p = GPoint(center.x, center.y+24);
+    graphics_context_set_fill_color(ctx, GColorOrange);
+    graphics_fill_circle(ctx, p, 7);
+    text(ctx, "!", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), GRect(p.x-6, p.y-9, 12, 18), GColorBlack);
+  }
+  if (detail_timer) details(ctx, center, local, stale);
 }
 
-// ---- Init -------------------------------------------------------------------
-static void prv_init(void) {
-  if (persist_exists(PKEY_SUNRISE))    s_sunrise_min = persist_read_int(PKEY_SUNRISE);
-  if (persist_exists(PKEY_SUNSET))     s_sunset_min  = persist_read_int(PKEY_SUNSET);
-  if (persist_exists(PKEY_USE_12H))    s_use_12h     = persist_read_bool(PKEY_USE_12H);
-  if (persist_exists(PKEY_SHOW_RAIN))  s_show_rain   = persist_read_bool(PKEY_SHOW_RAIN);
-  if (persist_exists(PKEY_RAIN_HOURS)) s_rain_hours  = (uint32_t)persist_read_int(PKEY_RAIN_HOURS);
-
-  s_window = window_create();
-  window_set_window_handlers(s_window, (WindowHandlers) {
-    .load   = prv_window_load,
-    .unload = prv_window_unload,
-  });
-  window_stack_push(s_window, true);
-
-  update_sun_angles();
-
-  tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
-  app_message_open(256, 128);
-  app_message_register_inbox_received(inbox_received);
+static void hide_details(void *unused) {
+  detail_timer = NULL;
+  layer_mark_dirty(canvas);
 }
 
-static void prv_deinit(void) {
-  tick_timer_service_unsubscribe();
-  window_destroy(s_window);
+static void tap(AccelAxisType axis, int32_t direction) {
+  if (detail_timer) {
+    app_timer_cancel(detail_timer);
+    hide_details(NULL);
+    return;
+  }
+  detail_timer = app_timer_register(6000, hide_details, NULL);
+  layer_mark_dirty(canvas);
+}
+
+static void battery_changed(BatteryChargeState state) {
+  battery = state.charge_percent;
+  layer_mark_dirty(canvas);
+}
+
+#define GET(name) dict_find(iter, MESSAGE_KEY_KEY_##name)
+static void receive(DictionaryIterator *iter, void *context) {
+  if (DEMO) return;
+  Tuple *choice = GET(DESIGN);
+  if (choice) {
+    int selected = choice->value->int32;
+    if (selected < FULL || selected > RAINFALL) return;
+    if (selected != design) {
+      // Preserve daylight, but don't decode probability as tide height or vice versa.
+      forecast = (Forecast){ .twilight = forecast.twilight };
+      design = selected;
+      persist_write_int(FACE, design);
+    }
+  }
+  Tuple *mode = GET(USE_12H), *show = GET(SHOW_OVERLAY);
+  if (mode) persist_write_bool(USE_12H, use12 = mode->value->int32 != 0);
+  if (show) persist_write_bool(OVERLAY, overlay = show->value->int32 != 0);
+  Tuple *sr = GET(SUNRISE), *ss = GET(SUNSET), *tw = GET(TWILIGHT);
+  if (sr && ss && tw) {
+    persist_write_int(RISE, rise = sr->value->int32);
+    persist_write_int(SET, sunset = ss->value->int32);
+    forecast.twilight = tw->value->int32;
+  }
+  Tuple *levels[] = {GET(LEVELS_0), GET(LEVELS_1), GET(LEVELS_2), GET(LEVELS_3),
+    GET(LEVELS_4), GET(LEVELS_5), GET(LEVELS_6), GET(LEVELS_7),
+    GET(LEVELS_8), GET(LEVELS_9), GET(LEVELS_10), GET(LEVELS_11)};
+  int count = design >= RIM ? 12 : 3;
+  bool complete = true;
+  for (int i = 0; i < count; i++) if (!levels[i]) complete = false;
+  if (complete) {
+    for (int i = 0; i < count; i++) forecast.levels[i] = levels[i]->value->uint32;
+    Tuple *hi = GET(HIGH), *lo = GET(LOW);
+    if (hi && lo) {
+      snprintf(forecast.highs, sizeof forecast.highs, "%s", hi->value->cstring);
+      snprintf(forecast.lows, sizeof forecast.lows, "%s", lo->value->cstring);
+    }
+    forecast.synced = time(NULL);
+  }
+  persist_write_data(FORECAST, &forecast, sizeof forecast);
+  layer_mark_dirty(canvas);
+}
+
+static void tick(struct tm *local, TimeUnits changed) {
+  time_t now = time(NULL);
+  struct tm clock = *local;
+  bool previous_day = localtime(&forecast.synced)->tm_yday != clock.tm_yday;
+  if (!DEMO && !clock.tm_min && (clock.tm_hour % 3 == 0 || previous_day || !forecast.synced ||
+      now < forecast.synced || now - forecast.synced >= 3 * 3600)) {
+    DictionaryIterator *out;
+    if (app_message_outbox_begin(&out) == APP_MSG_OK) {
+      dict_write_uint8(out, MESSAGE_KEY_KEY_REFRESH, 1);
+      app_message_outbox_send();
+    }
+  }
+  layer_mark_dirty(canvas);
 }
 
 int main(void) {
-  prv_init();
+  if (!DEMO && persist_exists(FACE)) design = persist_read_int(FACE);
+  if (persist_exists(RISE)) rise = persist_read_int(RISE);
+  if (persist_exists(SET)) sunset = persist_read_int(SET);
+  if (persist_exists(USE_12H)) use12 = persist_read_bool(USE_12H);
+  if (persist_exists(OVERLAY)) overlay = persist_read_bool(OVERLAY);
+  persist_read_data(FORECAST, &forecast, sizeof forecast);
+  if (DEMO) {
+    rise = 484;
+    sunset = 953;
+    use12 = !full_dial();
+    overlay = true;
+    forecast = (Forecast){.twilight = 40, .synced = time(NULL),
+      .highs = "312,1050,1815", .lows = "684,1426,2165"};
+    uint32_t rain[] = {0x00122300, 0x23321000, 0x00000112};
+    uint32_t tide[] = {0xADEFDB74, 0x74211247, 0x1247ADEF};
+    if (design >= RIM) {
+      uint32_t chance[] = {0,0x45543210,0x00000123,0,0,0x32100000,
+        0x45555543,0x12334444,0x00000111,0x32100000,0x00000123,0};
+      uint32_t amount[] = {0,0x8BA43210,0x00000135,0,0,0x32100000,
+        0x8CFEB653,0x23465769,0x00000111,0x42100000,0x00000123,0};
+      memcpy(forecast.levels, design == RIM ? chance : amount, sizeof amount);
+    } else memcpy(forecast.levels, design == TIDES ? tide : rain, sizeof rain);
+  }
+  window = window_create();
+  Layer *root = window_get_root_layer(window);
+  canvas = layer_create(layer_get_bounds(root));
+  layer_set_update_proc(canvas, draw);
+  layer_add_child(root, canvas);
+  window_stack_push(window, false);
+  app_message_register_inbox_received(receive);
+  app_message_open(512, 128);
+  tick_timer_service_subscribe(MINUTE_UNIT, tick);
+  battery_changed(battery_state_service_peek());
+  battery_state_service_subscribe(battery_changed);
+  accel_tap_service_subscribe(tap);
   app_event_loop();
-  prv_deinit();
+  accel_tap_service_unsubscribe();
+  battery_state_service_unsubscribe();
+  tick_timer_service_unsubscribe();
+  if (detail_timer) app_timer_cancel(detail_timer);
+  layer_destroy(canvas);
+  window_destroy(window);
 }

@@ -1,14 +1,14 @@
 {
-  "name": "SingleHanded #1",
+  "name": "SingleHanded",
   "author": "fsargent",
-  "version": "1.2.0",
+  "version": "1.5.0",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "SingleHanded #1",
+    "displayName": "SingleHanded",
     "uuid": "77147518-8df5-4869-b412-13aa8acd3eb1",
     "sdkVersion": "3",
     "enableMultiJS": true,
@@ -17,7 +17,8 @@
       "gabbro"
     ],
     "capabilities": [
-      "location"
+      "location",
+      "configurable"
     ],
     "watchapp": {
       "watchface": true
@@ -26,11 +27,55 @@
       "KEY_SUNRISE",
       "KEY_SUNSET",
       "KEY_USE_12H",
-      "KEY_RAIN_HOURS",
-      "KEY_SHOW_RAIN"
+      "KEY_LEVELS_0",
+      "KEY_SHOW_OVERLAY",
+      "KEY_REFRESH",
+      "KEY_LEVELS_1",
+      "KEY_LEVELS_2",
+      "KEY_TWILIGHT",
+      "KEY_HIGH",
+      "KEY_LOW",
+      "KEY_LEVELS_3",
+      "KEY_LEVELS_4",
+      "KEY_LEVELS_5",
+      "KEY_LEVELS_6",
+      "KEY_LEVELS_7",
+      "KEY_LEVELS_8",
+      "KEY_LEVELS_9",
+      "KEY_LEVELS_10",
+      "KEY_LEVELS_11",
+      "KEY_DESIGN"
     ],
     "resources": {
       "media": []
-    }
+    },
+    "manifestVersion": 2,
+    "usesPermissions": [
+      {
+        "name": "Location",
+        "reason": "Calculate daylight and show the local forecast.",
+        "required": true
+      },
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.open-meteo.com"
+          ]
+        },
+        "reason": "Fetch sunrise, sunset and rain probability from Open-Meteo.",
+        "required": true
+      },
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "marine-api.open-meteo.com"
+          ]
+        },
+        "reason": "Show coastal sea levels when you choose Tides.",
+        "required": false
+      }
+    ]
   }
 }
