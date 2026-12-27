@@ -17,6 +17,7 @@ def build(number, demo):
     app = manifest['pebble']
     (stage / 'package.json').write_text(json.dumps(manifest, indent=2))
     shutil.copy(root / 'wscript', stage)
+    shutil.copytree(root / 'resources', stage / 'resources', dirs_exist_ok=True)
     if (stage / 'src').exists():
         shutil.rmtree(stage / 'src')
     shutil.copytree(root / 'src', stage / 'src')

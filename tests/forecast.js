@@ -30,8 +30,16 @@ const quarter = weather.minutely_15 = {
 quarter.rain[1] = 0.1;
 quarter.showers[2] = 0.9;
 quarter.rain[96] = 3;
-assert.equal(forecast.rain(weather,4).KEY_LEVELS_0, 0x543210);
-assert.equal(forecast.rain(weather,5).KEY_LEVELS_0, 0x93);
+quarter.rain.splice(9, 8, 0, .1, .125, .25, .5, .75, 1, 2);
+assert.equal(forecast.rain(weather,5).KEY_LEVELS_1 >>> 0, 0xffc84200);
+assert.equal(forecast.rain(weather,4).KEY_LEVELS_0, 0x543200);
+assert.equal(forecast.rain(weather,4,0,10).KEY_LEVELS_0, 0x543210);
+assert.equal(forecast.rain(weather,5).KEY_LEVELS_0, 0xe0);
+assert.equal(forecast.rain(weather,5,0).KEY_LEVELS_0, 0xe2);
+quarter.showers[1] = 0.025;
+assert.equal(forecast.rain(weather,5).KEY_LEVELS_0, 0xe2);
+quarter.showers[1] = 0;
+assert.equal(forecast.rain(weather,1,0,80).KEY_LEVELS_0, 0x33000000);
 assert.equal(forecast.rain(weather,5).KEY_LEVELS_11 >>> 28, 15);
 
 // Run all five choices in the same installed JS bundle.
@@ -74,12 +82,13 @@ const bundle = fs.readFileSync(folder+'pebble-js-app.js','utf8');
 vm.runInNewContext(bundle, context);
 events.ready();
 assert.equal(messages[0].KEY_DESIGN,1);
+assert.equal(messages[0].KEY_TILT,2);
 for (const id of [1,2,3,4,5]) {
   messages.length = 0;
   events.showConfiguration();
   assert.equal(settings.match(/type="radio"/g).length,5);
   const document = {
-    getElementById: key => key === 'save' ? save : {checked:true},
+    getElementById: key => key === 'save' ? save : {checked:true, value:key === 'mode' ? '2' : key === 'hand' ? 'black' : key === 'minRate' ? '0' : '10'},
     querySelector: () => ({value:String(id)})
   };
   const save = {};
@@ -87,14 +96,18 @@ for (const id of [1,2,3,4,5]) {
   save.onclick();
   events.webviewclosed({response: document.location.split('#')[1]});
   assert.equal(messages[0].KEY_DESIGN, id);
+  assert.equal(messages[0].KEY_BLACK_HAND, 1);
   assert.equal(messages[1].KEY_SUNRISE,484);
   if (id === 3) assert.equal(messages[2].KEY_LOW,tide.KEY_LOW);
-  else assert.equal(messages[1].KEY_LEVELS_0,forecast.rain(weather,id).KEY_LEVELS_0);
+  else assert.equal(messages[1].KEY_LEVELS_0,forecast.rain(weather,id,0,10).KEY_LEVELS_0);
   offline = true;
   events.appmessage({payload:{KEY_REFRESH:1}});
   assert.equal(messages.at(-1).KEY_SUNSET,953);
   offline = false;
 }
+events.showConfiguration();
+assert.ok(settings.includes('value="0" selected>Any rain'));
+assert.ok(settings.includes('value="10" selected>10%'));
 noLocation = true;
 vm.runInNewContext(bundle, context);
 events.ready();
@@ -103,3 +116,35 @@ events.webviewclosed({response: JSON.stringify({design:2, use12h:true,showRain:f
 assert.equal(messages.at(-1).KEY_SHOW_OVERLAY,0);
 assert.equal(messages.at(-1).KEY_DESIGN,2);
 console.log('All five designs, picker, persistence, offline and forecast checks passed');
+events.webviewclosed({response: JSON.stringify({design:2, tilt:false})});
+assert.equal(messages.at(-1).KEY_TILT, 0);
+vm.runInNewContext(bundle, context);
+events.ready();
+assert.equal(messages.at(-1).KEY_TILT, 0);
+events.webviewclosed({response: JSON.stringify({design:2, tilt:true})});
+assert.equal(messages.at(-1).KEY_TILT, 1);
+
+assert.equal(messages.at(-1).KEY_BLACK_HAND, 1);
+events.webviewclosed({response: JSON.stringify({design:3, hand:'red'})});
+assert.equal(messages.at(-1).KEY_BLACK_HAND, 0);
+vm.runInNewContext(bundle, context);
+events.ready();
+assert.equal(messages.at(-1).KEY_BLACK_HAND, 0);
+delete storage.hand;
+vm.runInNewContext(bundle, context);
+events.ready();
+assert.equal(messages.at(-1).KEY_BLACK_HAND, 1);
+events.showConfiguration();
+assert.ok(settings.includes('value="black" selected'));
+
+events.webviewclosed({response: JSON.stringify({design:5, detailMode:2})});
+vm.runInNewContext(bundle, context);
+events.ready();
+assert.equal(messages.at(-1).KEY_TILT, 2);
+events.showConfiguration();
+assert.ok(settings.includes('value="2" selected>Backlight'));
+context.Pebble.getActiveWatchInfo = () => ({platform:'chalk'});
+events.showConfiguration();
+assert.ok(!settings.includes('Backlight +'));
+events.ready();
+assert.equal(messages.at(-1).KEY_TILT, 1);

@@ -1,7 +1,7 @@
 {
   "name": "SingleHanded",
   "author": "fsargent",
-  "version": "1.5.0",
+  "version": "1.6.2",
   "keywords": [
     "pebble-app"
   ],
@@ -44,10 +44,15 @@
       "KEY_LEVELS_9",
       "KEY_LEVELS_10",
       "KEY_LEVELS_11",
-      "KEY_DESIGN"
+      "KEY_DESIGN",
+      "KEY_TILT",
+      "KEY_BLACK_HAND"
     ],
     "resources": {
-      "media": []
+      "media": [
+        {"type": "bitmap", "name": "QUIET_MOUSE", "file": "images/mouse-18.png", "targetPlatforms": ["chalk"]},
+        {"type": "bitmap", "name": "QUIET_MOUSE", "file": "images/mouse-26.png", "targetPlatforms": ["gabbro"]}
+      ]
     },
     "manifestVersion": 2,
     "usesPermissions": [

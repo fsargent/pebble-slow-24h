@@ -1,10 +1,47 @@
 var config = require('./design.json');
 var design = Number(localStorage.getItem('design')) || config.id;
+// Migrate the old design-specific hand once, before a different dial is selected.
+var hand = localStorage.getItem('hand');
+if (hand !== 'black' && hand !== 'red') {
+  hand = design === 2 || design === 3 ? 'black' : 'red';
+  if (!config.demo) localStorage.setItem('hand', hand);
+}
 var generation = 0;
 var forecast = require('./forecast');
+var rates = [0, 0.1, 0.2, 0.5, 1, 2, 5];
+var chances = [10, 20, 30, 40, 50, 60, 70, 80, 90];
+function threshold(key, choices, fallback) {
+  var raw = localStorage.getItem(key);
+  return raw != null && choices.indexOf(Number(raw)) >= 0 ? Number(raw) : fallback;
+}
+function rateLimit() { return threshold('minRate', rates, 0.5); }
+function chanceLimit() { return threshold('minChance', chances, 30); }
+
+function picker(id, title, values, selected, unit) {
+  return '<label>' + title + '<select style="margin-left:auto;font-size:16px" id="' + id + '">' +
+    values.map(function(v) {
+      return '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' +
+        (v ? v + unit : 'Any rain') + '</option>';
+    }).join('') + '</select></label>';
+}
+
+function supportsLight() {
+  var info = Pebble.getActiveWatchInfo && Pebble.getActiveWatchInfo();
+  return !info || info.platform !== 'chalk';
+}
+
+function detailMode() {
+  var saved = localStorage.getItem('detailMode');
+  if (saved === '0' || saved === '1') return Number(saved);
+  if (supportsLight()) return 2;
+  return localStorage.getItem('tilt') === 'false' ? 0 : 1;
+}
+
 function preferences() {
   return {
     KEY_DESIGN: design,
+    KEY_BLACK_HAND: hand === 'black' ? 1 : 0,
+    KEY_TILT: detailMode(),
     KEY_USE_12H: localStorage.getItem('use12h') === 'true' ? 1 : 0,
     KEY_SHOW_OVERLAY: localStorage.getItem('showRain') === 'false' ? 0 : 1
   };
@@ -48,7 +85,7 @@ function refresh() {
       var sun = forecast.daylight(data, lat);
       if (design !== 3) {
         try {
-          var rain = forecast.rain(data, design);
+          var rain = forecast.rain(data, design, rateLimit(), chanceLimit());
           Object.keys(rain).forEach(function(key) { sun[key] = rain[key]; });
         } catch (error) { console.log(error.message); }
         send(sun);
@@ -80,9 +117,9 @@ Pebble.addEventListener('appmessage', function(e) {
 var faces = [
   ['Full dial', 'Blue sectors show hourly precipitation probability across the dial.'],
   ['Outer ring', 'A white centre with daylight around the edge and hourly rain probability inside.'],
-  ['Tides', 'Bar length shows sea level. Flick for estimated high and low times. + means tomorrow. Do not use for navigation.'],
+  ['Tides', 'Bar length shows sea level. Reveal details for estimated high and low times. + means tomorrow. Do not use for navigation.'],
   ['Rain rim', 'Five shades around the edge show precipitation probability in 15-minute intervals. Darker blues start at 10%, 30%, 50%, 70% and 90%.'],
-  ['Rainfall', 'Bar length shows forecast rain and showers in 15-minute intervals. The scale tops out at 10 mm/h.']
+  ['Rainfall', 'Taller, darker blue bars mean heavier rain in each 15-minute interval. The scale tops out at 4 mm/h.']
 ];
 
 Pebble.addEventListener('showConfiguration', function() {
@@ -99,14 +136,29 @@ Pebble.addEventListener('showConfiguration', function() {
       (design === index+1 ? ' checked' : '') + '><span><b>' + face[0] +
       '</b><small>' + face[1] + '</small></span></label>';
   });
-  html += '<h3>Display</h3><label><input id="hours" type="checkbox"' +
+  html += '<h3>Display</h3><label>Hand<select id="hand" style="margin-left:auto;font-size:16px">' +
+    '<option value="red"' + (hand === 'red' ? ' selected' : '') + '>Red · fine tip</option>' +
+    '<option value="black"' + (hand === 'black' ? ' selected' : '') + '>Black · tapered</option></select></label>' +
+    '<label><input id="hours" type="checkbox"' +
     (options.KEY_USE_12H ? ' checked' : '') + '>12-hour numerals</label>' +
     '<label><input id="overlay" type="checkbox"' + (options.KEY_SHOW_OVERLAY ? ' checked' : '') +
-    '>Show forecast</label><button id="save">Save</button>' +
-    '<p><small>Flick for time, date and battery. Tap again to dismiss. Your coordinates go to Open-Meteo for local forecasts. Only Tides uses the marine service.</small></p>' +
+    '>Show forecast</label>' +
+    '<label>Digital details<select id="mode" style="margin-left:auto;font-size:16px">' +
+    (supportsLight() ? '<option value="2"' + (options.KEY_TILT === 2 ? ' selected' : '') + '>Backlight + 1 sec</option>' : '') +
+    '<option value="1"' + (options.KEY_TILT === 1 ? ' selected' : '') + '>Tilt and hold</option>' +
+    '<option value="0"' + (options.KEY_TILT === 0 ? ' selected' : '') + '>Wrist flick</option></select></label>' +
+    (supportsLight() ? '<small>Backlight mode shows the time and date after one second and hides them when the light goes out.</small>' : '') +
+    '<h3>Rain filters</h3>' +
+    picker('minRate', 'Rainfall minimum', rates, rateLimit(), ' mm/h') +
+    picker('minChance', 'Minimum chance', chances, chanceLimit(), '%') +
+    '<small>Rainfall uses mm/h. Rain rim uses chance. Full dial and Outer ring already start at 30% and follow higher limits. Tides is unaffected.</small>' +
+    '<button id="save">Save</button>' +
+    '<p><small>Your coordinates go to Open-Meteo for local forecasts. Only Tides uses the marine service.</small></p>' +
     '<script>document.getElementById("save").onclick=function(){var result={' +
     'design:Number(document.querySelector("input[name=face]:checked").value),' +
-    'use12h:document.getElementById("hours").checked,showRain:document.getElementById("overlay").checked};' +
+    'hand:document.getElementById("hand").value,' +
+    'minRate:Number(document.getElementById("minRate").value),minChance:Number(document.getElementById("minChance").value),' +
+    'detailMode:Number(document.getElementById("mode").value),use12h:document.getElementById("hours").checked,showRain:document.getElementById("overlay").checked};' +
     'document.location="pebblejs://close#"+encodeURIComponent(JSON.stringify(result))}</script>';
   Pebble.openURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
 });
@@ -118,6 +170,15 @@ Pebble.addEventListener('webviewclosed', function(e) {
   if (!cfg || !faces[cfg.design - 1]) return;
   generation++;
   design = Number(cfg.design);
+  if (cfg.hand === 'black' || cfg.hand === 'red') {
+    hand = cfg.hand;
+    localStorage.setItem('hand', hand);
+  }
+  if (rates.indexOf(cfg.minRate) >= 0) localStorage.setItem('minRate', cfg.minRate);
+  if (chances.indexOf(cfg.minChance) >= 0) localStorage.setItem('minChance', cfg.minChance);
+  if ([0,1,2].indexOf(cfg.detailMode) >= 0) localStorage.setItem('detailMode', cfg.detailMode);
+  else if (typeof cfg.tilt === 'boolean') localStorage.setItem('detailMode', cfg.tilt ? 1 : 0);
+  if (typeof cfg.tilt === 'boolean') localStorage.setItem('tilt', cfg.tilt);
   localStorage.setItem('design', design);
   localStorage.setItem('use12h', cfg.use12h);
   localStorage.setItem('showRain', cfg.showRain);

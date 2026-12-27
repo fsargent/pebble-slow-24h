@@ -51,7 +51,9 @@ function samples(hourly, key, date) {
 
 // Accumulations are timestamped at the end of their interval. Use the
 // following midnight for the final slice, leaving any DST gap empty.
-function rain(data, design) {
+function rain(data, design, minRate, minChance) {
+  if (minRate === undefined) minRate = 0.5;
+  if (minChance === undefined) minChance = 30;
   var fine = design === 4 || design === 5;
   var series = fine ? data.minutely_15 : data.hourly;
   var step = fine ? 15 : 60, count = 1440 / step;
@@ -64,13 +66,13 @@ function rain(data, design) {
     if (design === 5) {
       var rain = series.rain[i], showers = series.showers[i];
       if (typeof rain !== 'number' || typeof showers !== 'number') return;
-      // Square-root scaling makes light drizzle visible on a fixed 0-10 mm/h scale.
+      // Expand everyday rain over the full band, keeping the cutoff in mm/h.
       var rate = Math.max(0, rain + showers) * 4;
-      level = Math.min(15, Math.ceil(15 * Math.sqrt(rate / 10)));
+      level = rate <= 0 || rate < minRate ? 0 : Math.min(15, Math.ceil(15 * rate / 4));
     } else {
       var p = series.precipitation_probability[i];
       if (typeof p !== 'number') return;
-      level = fine ? Math.min(5, Math.floor((p + 10) / 20)) :
+      level = p < minChance ? 0 : fine ? Math.min(5, Math.floor((p + 10) / 20)) :
         p >= 80 ? 3 : p > 50 ? 2 : p >= 30 ? 1 : 0;
     }
     if (values[index] === undefined) valid++;
