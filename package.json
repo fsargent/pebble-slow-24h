@@ -1,12 +1,14 @@
 {
   "name": "SingleHanded",
   "author": "fsargent",
-  "version": "1.6.2",
+  "version": "1.7.5",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
-  "dependencies": {},
+  "dependencies": {
+    "astronomy-engine": "2.1.19"
+  },
   "pebble": {
     "displayName": "SingleHanded",
     "uuid": "77147518-8df5-4869-b412-13aa8acd3eb1",
@@ -46,19 +48,51 @@
       "KEY_LEVELS_11",
       "KEY_DESIGN",
       "KEY_TILT",
-      "KEY_BLACK_HAND"
+      "KEY_BLACK_HAND",
+      "KEY_HINT_DELAY",
+      "KEY_HINT_LIMIT",
+      "KEY_MOON",
+      "KEY_MOON_EPOCH",
+      "KEY_MOON_PHASE",
+      "KEY_MOON_RISE0",
+      "KEY_MOON_SET0",
+      "KEY_MOON_RISE1",
+      "KEY_MOON_SET1",
+      "KEY_MOON_RISE2",
+      "KEY_MOON_SET2",
+      "KEY_PREVIEW_ZOOM"
     ],
     "resources": {
       "media": [
-        {"type": "bitmap", "name": "QUIET_MOUSE", "file": "images/mouse-18.png", "targetPlatforms": ["chalk"]},
-        {"type": "bitmap", "name": "QUIET_MOUSE", "file": "images/mouse-26.png", "targetPlatforms": ["gabbro"]}
+        {
+          "type": "font",
+          "name": "ZOOM_DIGITS_52",
+          "file": "DejaVuSans.ttf",
+          "characterRegex": "[0-9]"
+        },
+        {
+          "type": "bitmap",
+          "name": "QUIET_MOUSE",
+          "file": "images/mouse-18.png",
+          "targetPlatforms": [
+            "chalk"
+          ]
+        },
+        {
+          "type": "bitmap",
+          "name": "QUIET_MOUSE",
+          "file": "images/mouse-26.png",
+          "targetPlatforms": [
+            "gabbro"
+          ]
+        }
       ]
     },
     "manifestVersion": 2,
     "usesPermissions": [
       {
         "name": "Location",
-        "reason": "Calculate daylight and show the local forecast.",
+        "reason": "Calculate daylight, optional lunar events and the local forecast.",
         "required": true
       },
       {

@@ -1,0 +1,74 @@
+:root {
+  color-scheme: light;
+  --page: #f2f4f8;
+  --panel: #fff;
+  --ink: #152333;
+  --note: #526477;
+  --border: #dfe5ed;
+  --accent: #0066af;
+  --chosen: #e6f2ff;
+  --button: white;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b1017;
+  --panel: #161e29;
+  --ink: #f3f6fa;
+  --note: #b4c2d3;
+  --border: #2b3644;
+  --accent: #81c6ff;
+  --chosen: #102d47;
+  --button: #081d30;
+}
+* { box-sizing: border-box; }
+body {
+  font: 16px/1.4 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  margin: 0 auto;
+  padding: 20px 16px max(24px, env(safe-area-inset-bottom));
+  max-width: 580px;
+  background: var(--page);
+  color: var(--ink);
+}
+h2 { margin: 0 0 12px; letter-spacing: -.5px; }
+h3 { margin: 22px 0 8px; font-size: 18px; }
+label, .details {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  background: var(--panel);
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  margin: 8px 0;
+  min-height: 48px;
+}
+input { margin: 0; flex: none; width: 21px; height: 21px; accent-color: var(--accent); }
+select {
+  font: inherit;
+  color: var(--accent);
+  background-color: var(--panel);
+  max-width: 62%;
+  margin-left: auto;
+  border: 0;
+  padding: 5px 0;
+}
+small { display: block; color: var(--note); font-size: 14px; }
+.details { display: block; }
+.details label { padding: 0; margin: 0; min-height: 32px; border: none; }
+.details small { margin-top: 6px; }
+.dial { cursor: pointer; gap: 13px; }
+.dial img { width: clamp(70px,23vw,104px); height: auto; border-radius: 50%; box-shadow: 0 0 0 1px #788393; }
+.dial span { flex: 1; }
+.dial input { order: 1; }
+.dial:has(input:checked) { border-color: var(--accent); background: var(--chosen); }
+.dial input:checked ~ span b { color: var(--accent); }
+.dial small { margin-top: 3px; }
+button {
+  width: 100%; background: var(--accent); color: var(--button); border: none;
+  padding: 14px; font: inherit; font-weight: 650; border-radius: 12px; margin-top: 20px;
+}
+@media (max-width: 355px) {
+  body { padding-inline: 10px; }
+  label { padding: 10px; }
+  .dial { gap: 9px; }
+}

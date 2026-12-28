@@ -10,7 +10,7 @@ typedef struct {
 
 // Gravity in milli-g. The top of the dial is raised, screen facing up.
 // Use a wider exit angle and a short grace period for small wrist movements.
-static bool tilt_update(Tilt *t, int x, int y, int z, bool vibrating) {
+static bool tilt_update(Tilt *t, int x, int y, int z, bool vibrating, int delay_ticks) {
   int64_t g2 = (int64_t)x*x + (int64_t)y*y + (int64_t)z*z;
   if (t->visible) {
     if (!vibrating && x > -700 && x < 700 && y < -105 && z < -70 &&
@@ -36,8 +36,9 @@ static bool tilt_update(Tilt *t, int x, int y, int z, bool vibrating) {
     t->x = x;
     t->y = y;
     t->z = z;
-    return false;
+    t->visible = delay_ticks == 0;
+    return t->visible;
   }
-  t->visible = ++t->intervals >= 10;
+  t->visible = ++t->intervals >= delay_ticks;
   return t->visible;
 }
