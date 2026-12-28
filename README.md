@@ -25,7 +25,9 @@ Both rims show **96 quarter-hour intervals**. Rain rim starts at 10%, 30%, 50%, 
 | :---: | :---: | :---: |
 | ![Red hand, full daylight dial and blue rain sectors](screenshots/gabbro-1.png) | ![Tapered hand and a slim blue rain ring](screenshots/gabbro-2.png) | ![Variable-width sea level bars around a white dial](screenshots/gabbro-3.png) |
 
-Version 1.7.5 updates the original SingleHanded #1 in place. The standalone #2 and #3 listings are now unlisted. Existing installations remain separate. All screenshots use the Time Round 2 at its native 260 × 260 resolution with simulated forecasts.
+Quarter-hour dots mark :15 and :45 on dials with minute divisions. Longer lines mark half hours and hours. Zoom retains the original tick lengths.
+
+SingleHanded uses PBLKit to smooth the dial arcs and zoomed numerals. It caches the background between hand movements and updates the original SingleHanded #1 in place. The standalone #2 and #3 listings are now unlisted. Existing installations remain separate. All screenshots use the Time Round 2 at its native 260 × 260 resolution with simulated forecasts.
 
 ## Reading the dial
 
@@ -79,7 +81,7 @@ python3 build.py
 node tests/forecast.js
 node tests/moon.js
 for test in moon tilt knock; do cc "tests/$test.c" -o "build/$test" && "build/$test"; done
-pebble install --emulator chalk build/release/SingleHanded-1.7.5.pbw
+pebble install --emulator chalk build/release/SingleHanded-1.8.1.pbw
 ```
 
 The single package includes both round platforms. Use `gabbro` for the larger emulator. To install over a [Developer Connection](https://developer.repebble.com/guides/tools-and-resources/developer-connection/), replace `--emulator chalk` with `--phone <IP>` for LAN testing.

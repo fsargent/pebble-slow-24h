@@ -72,8 +72,21 @@ static GPoint point(GPoint center, int radius, int minute) {
                 center.y - radius * cos_lookup(a) / TRIG_MAX_RATIO);
 }
 
+#include "dial_graphics.h"
+
 static void arc(GContext *ctx, GRect box, int width, int from, int to, GColor color) {
   int32_t a = angle(from), b = angle(to);
+  if (drawing_arcs) {
+    int outer = box.size.w / 2;
+    GPoint c = grect_center_point(&box);
+    if (b < a || to - from == 1440) b += TRIG_MAX_ANGLE;
+    if (a == b) return;
+    fctx_set_fill_color(&vector, color);
+    fctx_begin_fill(&vector);
+    fctx_draw_arc(&vector, FPointI(c.x, c.y), INT_TO_FIXED(outer - width), INT_TO_FIXED(outer), a, b);
+    fctx_end_fill(&vector);
+    return;
+  }
   graphics_context_set_fill_color(ctx, color);
   if (to - from == 1440) {
     graphics_fill_radial(ctx, box, GOvalScaleModeFitCircle, width, 0, TRIG_MAX_ANGLE);
@@ -222,9 +235,9 @@ static void lunar_rim(GContext *ctx, GRect bounds, GPoint center, int r, int sca
   moon_disc(ctx, point(center, distance * scale, start + span / 2), size * scale, moon.phase);
 }
 
-static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, bool with_details, int scale,
-                 int32_t a) {
-  bool zoom = scale > 1;
+static void backdrop(GContext *ctx, GRect bounds, GPoint center, int r, bool with_details, int scale) {
+  if (restore_background(ctx, center, scale, with_details)) return;
+  drawing_arcs = fctx_init_context(&vector, ctx);
   // The radial rasterizer leaves a fringe inside the round display mask.
   // Bleed edge arcs outwards without shifting their inner boundary.
   const int bleed = 3;
@@ -290,6 +303,16 @@ static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, 
   }
 
   lunar_rim(ctx, bounds, center, r, scale);
+  if (drawing_arcs) fctx_deinit_context(&vector);
+  drawing_arcs = false;
+  background = frame_cache_create(ctx, 12000);
+}
+
+static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, bool with_details, int scale,
+                 int32_t a) {
+  bool zoom = scale > 1;
+  int rim = rim_width(r);
+  backdrop(ctx, bounds, center, r, with_details, scale);
   // Draw the thicker hand behind the hour labels so it never erases a numeral.
   hand_stroke(ctx, center, r, minute, a, scale, false);
   if (!zoom) center_pin(ctx, center, scale);
@@ -309,18 +332,26 @@ static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, 
                                : (m % 60 == 0   ? 14
                                   : m % 30 == 0 ? 10
                                                 : 5);
+    if (!zoom && !full_dial()) {
+      outer -= 3;
+      len -= 3;
+    }
     GColor fg = daytime(m) ? GColorBlack : GColorWhite;
     GColor bg = daytime(m) ? GColorWhite : GColorBlack;
     graphics_context_set_stroke_color(ctx, fg);
     graphics_context_set_stroke_width(ctx, (full_dial() && major ? 2 : 1) * scale);
-    graphics_draw_line(ctx, point(center, outer * scale, m), point(center, (outer - len) * scale, m));
+    if (zoom || !fine_marker(ctx, center, outer, len, m, fg))
+      graphics_draw_line(ctx, point(center, outer * scale, m), point(center, (outer - len) * scale, m));
     if (m % 60) continue;
     int hour = m / 60;
     char label[12];
     snprintf(label, sizeof label, "%d", use12 ? (hour + 11) % 12 + 1 : hour);
-    GPoint p = point(center, (r - (full_dial() ? rim + (major ? 22 : 19) : (zoom ? 10 : 8))) * scale, m);
+    int inset = full_dial() ? rim + (r < 110 ? 17 : 19) : 11;
+    if (zoom) inset = full_dial() ? rim + (major ? 22 : 19) : 10;
+    GPoint p = point(center, (r - inset) * scale, m);
     if (zoom) {
       if (p.x < -44 || p.x > 2 * r + 44 || p.y < -37 || p.y > 2 * r + 37) continue;
+      if (vector_label(ctx, p, label, fg, bg, 52)) continue;
       if (!zoom_font) zoom_font = fonts_load_custom_font(resource_get_handle(RESOURCE_ID_ZOOM_DIGITS_52));
       for (int dx = -2; dx <= 2; dx += 2)
         for (int dy = -2; dy <= 2; dy += 2)
@@ -328,6 +359,9 @@ static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, 
       text(ctx, label, zoom_font, GRect(p.x - 44, p.y - 31, 88, 68), fg);
       continue;
     }
+    // Keep the two-digit hours separated across the narrowest rainfall dial.
+    int em = r < 110 ? (rim >= 16 ? 13 : 14) : 16;
+    if (vector_label(ctx, p, label, fg, bg, em)) continue;
     GFont font = !full_dial()
                      ? small
                      : fonts_get_system_font(major ? FONT_KEY_GOTHIC_14_BOLD : FONT_KEY_FONT_FALLBACK);
@@ -631,6 +665,7 @@ static void battery_changed(BatteryChargeState state) {
 
 #define GET(name) dict_find(iter, MESSAGE_KEY_KEY_##name)
 static void receive(DictionaryIterator *iter, void *context) {
+  invalidate_background();
   Tuple *style = GET(BLACK_HAND);
   if (style && (!persist_exists(BLACK_HAND) || black_hand != (style->value->int32 != 0))) {
     black_hand = style->value->int32 != 0;
@@ -813,6 +848,8 @@ int main(void) {
   tick_timer_service_unsubscribe();
   app_focus_service_unsubscribe();
   if (sweep_timer) app_timer_cancel(sweep_timer);
+  invalidate_background();
+  if (digits) ffont_destroy(digits);
   if (zoom_font) fonts_unload_custom_font(zoom_font);
   if (quiet_mouse) gbitmap_destroy(quiet_mouse);
   layer_destroy(canvas);

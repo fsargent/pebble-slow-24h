@@ -1,13 +1,15 @@
 {
   "name": "SingleHanded",
   "author": "fsargent",
-  "version": "1.7.5",
+  "version": "1.8.1",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
   "dependencies": {
-    "astronomy-engine": "2.1.19"
+    "astronomy-engine": "2.1.19",
+    "@pblkit/pebble-fctx": "2.1.0",
+    "@pblkit/pebble-frame-cache": "1.0.0"
   },
   "pebble": {
     "displayName": "SingleHanded",
@@ -85,6 +87,11 @@
           "targetPlatforms": [
             "gabbro"
           ]
+        },
+        {
+          "type": "raw",
+          "name": "ZOOM_VECTOR",
+          "file": "ZoomDigits.ffont"
         }
       ]
     },
@@ -116,5 +123,8 @@
         "required": false
       }
     ]
+  },
+  "devDependencies": {
+    "@pblkit/pebble-fctx-compiler": "2.0.2"
   }
 }

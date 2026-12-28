@@ -22,6 +22,8 @@ def build(number, demo):
     if (stage / 'src').exists():
         shutil.rmtree(stage / 'src')
     shutil.copytree(root / 'src', stage / 'src')
+    subprocess.run([root / 'node_modules/.bin/fctx-compiler', 'resources/DejaVuSans.ttf',
+                    '-c', '0123456789', '-o', 'resources', '-n', 'ZoomDigits'], cwd=stage, check=True)
     # Pebble's webpack resolves the upstream ES5 distribution directly.
     # Node's package exports only expose the unminified entry for host tests.
     lunar = stage / 'src/pkjs/moon.js'
