@@ -16,12 +16,16 @@ enum {
   FACE = 21,
   FORECAST = 22,
   USE_TILT = 23,
-  BLACK_HAND = 24,
   DETAIL_MODE = 25,
   HINT_DELAY = 26,
   HINT_LIMIT = 27,
-  MOON_ENABLED = 28,
-  MOON_CACHE = 29
+  MOON_DISPLAY = 28,
+  MOON_CACHE = 29,
+  ENABLE_TAP_ZOOM = 30,
+  ZOOM_LIMIT = 31,
+  HAND_SETTINGS = 35,
+  TICKS_OUTSIDE = 36,
+  DIAL_COLORS = 34
 };
 typedef struct {
   uint32_t levels[12];
@@ -35,28 +39,73 @@ static GBitmap *quiet_mouse;
 static AppTimer *detail_timer;
 static Tilt tilt;
 // Keep the original KEY_TILT values for flick and tilt.
-enum { FLICK = 0, HOLD = 1, BACKLIGHT = 2, DETAILS_OFF = 3, TAP_ZOOM = 4, LIGHT_ZOOM = 5 };
+enum { FLICK = 0, HOLD = 1, BACKLIGHT = 2, DETAILS_OFF = 3, LEGACY_TAP_ZOOM = 4, LIGHT_ZOOM = 5 };
 static int detail_mode;
+static bool tap_zoom;
+static int zoom_limit = 6;
+static AppTimer *zoom_timer;
+static uint8_t tilt_phase;
 static int hint_delay = 10, hint_limit;  // tenths of a second, seconds (0 = automatic)
 static bool hint_expired;
 static bool details_visible;
 static Forecast forecast;
 static LunarCache moon;
-static bool moon_enabled = true, moon_polar, moon_above;
+// Values 0 and 1 are also the original persisted off/on settings.
+enum { MOON_OFF, MOON_OUTER, MOON_INNER, MOON_CENTRE };
+static int moon_mode = MOON_OUTER;
+static bool moon_polar, moon_above;
+static int32_t moon_angle;
 static int moon_index = -1, moon_up, moon_down;
 static int rise = 330, sunset = 1155;
-enum { FULL = 1, RING, TIDES, RIM, RAINFALL };
+// Packed dial settings shared with the companion. Bit 4 distinguishes
+// independent controls from the original preset numbers.
+enum { OUTER = 1, BARS = 2, WHITE_CENTER = 4, TIDE_FLAG = 8, LAYOUT = 16 };
 static int design = DEFAULT_DESIGN;
-static bool black_hand, use12, overlay = true;
+static bool use12, overlay = true, ticks_outside;
 
-static bool full_dial(void) { return design != RING && design != TIDES; }
+typedef struct {
+  uint16_t city;
+  uint8_t style;  // Pebble RGB in bits 0–5, tapered hand in bit 6.
+  char label[5];
+} Hand;
+enum { THICK = 64, HAND_COUNT = 6, RECORD_SIZE = 10 };
+static Hand hands[HAND_COUNT] = {{.style = 48}};
 
-static int rim_width(int r) {
-  if (!overlay) return 0;
-  if (design == RIM) return r < 110 ? 6 : 8;
-  if (design == RAINFALL) return r < 110 ? 16 : 24;
-  return 0;
+static GColor hand_color(const Hand *hand) {
+  return (GColor){.argb = 0xc0 | hand->style};
 }
+
+static void receive_hands(const Tuple *tuple) {
+  if (!tuple || tuple->type != TUPLE_CSTRING || tuple->length < RECORD_SIZE + 1 ||
+      tuple->length > HAND_COUNT * RECORD_SIZE + 1 || (tuple->length - 1) % RECORD_SIZE) return;
+  Hand next[HAND_COUNT] = {0};
+  for (int i = 0; i < (tuple->length - 1) / RECORD_SIZE; i++) {
+    const char *row = tuple->value->cstring + i * RECORD_SIZE;
+    for (int j = 0; j < 6; j++) if (row[j] < '0' || row[j] > '9') return;
+    next[i].city = (row[0] - '0') * 100 + (row[1] - '0') * 10 + row[2] - '0';
+    int style = (row[3] - '0') * 100 + (row[4] - '0') * 10 + row[5] - '0';
+    if (style > 127 || (i == 0) != (next[i].city == 0)) return;
+    next[i].style = style;
+    for (int j = 0; j < 4 && row[6+j] != '-'; j++) {
+      if (row[6+j] < 'A' || row[6+j] > 'Z') return;
+      next[i].label[j] = row[6+j];
+    }
+  }
+  if (!memcmp(next, hands, sizeof hands)) return;
+  memcpy(hands, next, sizeof hands);
+  if (!DEMO) persist_write_data(HAND_SETTINGS, hands, sizeof hands);
+  layer_mark_dirty(canvas);
+}
+static bool tides = (DEFAULT_DESIGN & TIDE_FLAG) != 0;
+
+static bool full_dial(void) { return !(design & WHITE_CENTER); }
+static bool outer_forecast(void) { return design & OUTER; }
+
+static int band_depth(int r) {
+  return (design & BARS) ? (r < 110 ? 16 : 24) : (r < 110 ? 6 : 8);
+}
+
+static int rim_width(int r) { return overlay && outer_forecast() ? band_depth(r) : 0; }
 
 static int battery;
 
@@ -64,6 +113,17 @@ static int32_t angle(int minute) { return ((minute + 2160) % 1440) * TRIG_MAX_AN
 
 static bool daytime(int minute) {
   return rise < sunset ? minute >= rise && minute < sunset : minute >= rise || minute < sunset;
+}
+
+// Two six-bit Pebble RGB values. The white centre is independent of both.
+static int dial_colors = 63;
+static GColor dial_color(int minute) {
+  return (GColor){.argb = 0xc0 | ((dial_colors >> (daytime(minute) ? 0 : 6)) & 63)};
+}
+
+static GColor contrast(GColor color) {
+  int brightness = 299 * color.r + 587 * color.g + 114 * color.b;
+  return brightness >= 1500 ? GColorBlack : GColorWhite;
 }
 
 static GPoint point(GPoint center, int radius, int minute) {
@@ -125,20 +185,26 @@ static uint8_t blend(uint8_t bg, uint8_t fg, int coverage) {
   return result;
 }
 
-static void hand_stroke(GContext *ctx, GPoint origin, int r, int minute, int32_t a, int scale, bool tip) {
-  int reach = scale * (r - (full_dial() ? rim_width(r) + 11 : 18));
+static void hand_stroke(GContext *ctx, GPoint origin, int r, int minute, int32_t a, int scale, bool tip, const Hand *hand) {
+  bool local = hand == hands, thick = hand->style & THICK;
+  int reach = scale * (r - (rim_width(r) + (ticks_outside ? 11 : 18)));
   int length = scale * (r + 3);
   int dx = sin_lookup(a), dy = -cos_lookup(a);
-  int from = tip ? reach - 1 : -13 * scale, to = tip ? length : reach;
+  int from = tip ? reach - 1 : (local ? -13 * scale : 0);
+  int to = tip || !local ? length : reach;
+  if (!local) reach = length;
   int size = 2 * r;
   int normal = abs((r - origin.x) * dy - (r - origin.y) * dx) / TRIG_MAX_RATIO;
   int radial = ((r - origin.x) * dx + (r - origin.y) * dy) / TRIG_MAX_RATIO;
   if (normal > r + 44 || radial < from - r - 2 || radial > to + r + 2) return;
   GBitmap *fb = graphics_capture_frame_buffer(ctx);
   if (!fb) return;
-  uint8_t ink = black_hand ? (tip && !daytime(minute) ? GColorWhite.argb : GColorBlack.argb) : GColorRed.argb;
+  GColor color = hand_color(hand);
+  GColor surface = dial_color(minute);
+  uint8_t ink = tip && gcolor_equal(color, surface) ? contrast(surface).argb : color.argb;
+  uint8_t outline = contrast(color).argb;
   // Limit scan lines to the projected stroke and its antialiased border.
-  int pad = tip ? 2 : (black_hand ? 5 : 3) * scale + 2;
+  int pad = tip ? 2 : (thick ? 5 : 3) * scale + 2;
   int y0 = origin.y + (dy < 0 ? to : from) * dy / TRIG_MAX_RATIO - pad;
   int y1 = origin.y + (dy < 0 ? from : to) * dy / TRIG_MAX_RATIO + pad;
   if (y0 < 0) y0 = 0;
@@ -157,16 +223,17 @@ static void hand_stroke(GContext *ctx, GPoint origin, int r, int minute, int32_t
       if (along < from || along > to) continue;
       int d = abs((x - origin.x) * dy - (y - origin.y) * dx) / 256;
       if (d > 6 * scale * 256) continue;
-      int half = scale * 384;
+      int half = scale * (local ? 384 : 192);
       if (tip)
         half = scale == 1 ? 128 : 384;
-      else if (black_hand) {
+      else if (thick) {
         int taper = along < 0 ? (13 * scale + along) * 896 / (13 * scale) : (reach - along) * 896 / reach;
         half = scale * (128 + taper);
       }
       uint8_t pixel = row.data[x];
-      if (!tip && (black_hand || along < reach - 3 * scale))
-        pixel = blend(pixel, GColorWhite.argb, half + scale * 256 + 128 - d);
+      if (!tip && (local || thick || moon_mode == MOON_CENTRE || gcolor_equal(color, surface) ||
+                   (!full_dial() && gcolor_equal(color, GColorWhite))))
+        pixel = blend(pixel, outline, half + scale * 256 + 128 - d);
       row.data[x] = blend(pixel, ink, half + 128 - d);
     }
   }
@@ -174,8 +241,8 @@ static void hand_stroke(GContext *ctx, GPoint origin, int r, int minute, int32_t
 }
 
 static void center_pin(GContext *ctx, GPoint center, int scale) {
-  graphics_context_set_fill_color(ctx, black_hand ? GColorBlack : GColorRed);
-  graphics_fill_circle(ctx, center, (black_hand ? 5 : 3) * scale);
+  graphics_context_set_fill_color(ctx, hand_color(hands));
+  graphics_fill_circle(ctx, center, (hands[0].style & THICK ? 5 : 3) * scale);
   GRect pin = GRect(center.x - 9 * scale, center.y - 9 * scale, 18 * scale, 18 * scale);
   graphics_context_set_stroke_width(ctx, 2 * scale);
   graphics_context_set_stroke_color(ctx, GColorLightGray);
@@ -192,7 +259,7 @@ static int lunar_minute(int32_t minutes) {
 }
 
 static void update_moon(int32_t now) {
-  moon_index = moon_enabled ? lunar_interval(&moon, now) : -1;
+  moon_index = moon_mode ? lunar_interval(&moon, now) : -1;
   if (moon_index < 0) return;
   int i = moon_index;
   moon_up = lunar_minute(moon.rise[i]);
@@ -200,6 +267,7 @@ static void update_moon(int32_t now) {
   // A multi-day polar interval has no two distinct endpoints on a 24h dial.
   moon_polar = moon.set[i] - moon.rise[i] >= 1440 || moon.rise[i] - now >= 1440;
   moon_above = moon.rise[i] <= now;
+  moon_angle = orbit_angle(&moon, i, now);
 }
 
 // Slice the illuminated hemisphere into horizontal scan lines. Waxing lights
@@ -209,7 +277,7 @@ static void moon_disc(GContext *ctx, GPoint p, int radius, int phase) {
   graphics_fill_circle(ctx, p, radius + 1);
   int cosine = cos_lookup(phase * TRIG_MAX_ANGLE / 360);
   graphics_context_set_stroke_width(ctx, 1);
-  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_color(ctx, moon_above ? GColorWhite : GColorLightGray);
   for (int y = -radius; y <= radius; y++) {
     int x = radius;
     while (x * x + y * y > radius * radius) x--;
@@ -219,20 +287,89 @@ static void moon_disc(GContext *ctx, GPoint p, int radius, int phase) {
     int to = phase < 180 ? x : -edge;
     graphics_draw_line(ctx, GPoint(p.x + from, p.y + y), GPoint(p.x + to, p.y + y));
   }
-  graphics_context_set_stroke_color(ctx, GColorFromHEX(0xAAAAFF));
+  graphics_context_set_stroke_color(ctx, moon_above ? GColorFromHEX(0xAAAAFF) : GColorDarkGray);
   graphics_draw_circle(ctx, p, radius);
 }
 
-static void lunar_rim(GContext *ctx, GRect bounds, GPoint center, int r, int scale) {
-  if (moon_index < 0 || (moon_polar && !moon_above)) return;
-  int span = moon_polar ? 1440 : (moon_down - moon_up + 1440) % 1440;
+static int lunar_span(void) {
+  if (moon_index < 0 || (moon_polar && !moon_above)) return 0;
+  return moon_polar ? 1440 : (moon_down - moon_up + 1440) % 1440;
+}
+
+static int daylight_width(int r) {
+  return outer_forecast() ? rim_width(r) + (ticks_outside ? 31 : 34) : 38;
+}
+
+static int forecast_inset(int r) {
+  return full_dial() ? 33 : daylight_width(r) + 2;
+}
+
+// Reserve the full forecast depth so the Moon stays put as the weather changes.
+static int inner_radius(int r) {
+  if (overlay && !outer_forecast()) return r - forecast_inset(r) - band_depth(r) - 1;
+  return r - daylight_width(r) - 3;
+}
+
+static bool large_moon(void) { return moon_mode == MOON_CENTRE && moon_index >= 0; }
+
+// Half-width of the Moon at a given y, in sixteenths of a pixel.
+static int disc_width(int radius, int y) {
+  int lo = 0, hi = radius * 16 + 1;
+  int limit = (radius * radius - y * y) * 256;
+  while (hi - lo > 1) {
+    int mid = (hi + lo) / 2;
+    if (mid * mid <= limit) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
+// Project the lit hemisphere directly at the output scale. Only the two
+// limbs and the terminator need fractional coverage. Cached with the dial.
+static void draw_moon_centre(GContext *ctx, GPoint center, int r, int scale) {
+  int radius = (inner_radius(r) - 4) * scale;
+  if (center.x + radius < 0 || center.x - radius >= 2*r ||
+      center.y + radius < 0 || center.y - radius >= 2*r) return;
+  GBitmap *fb = graphics_capture_frame_buffer(ctx);
+  if (!fb) return;
+  int cosine = cos_lookup(moon.phase * TRIG_MAX_ANGLE / 360);
+  for (int y = -radius; y <= radius; y++) {
+    int row_y = center.y + y;
+    if (row_y < 0 || row_y >= 2*r) continue;
+    GBitmapDataRowInfo row = gbitmap_get_data_row_info(fb, row_y);
+    int half = disc_width(radius, y);
+    int edge = half * cosine / TRIG_MAX_RATIO;
+    int left = center.x - (half + 8) / 16, right = center.x + (half + 8) / 16;
+    if (left < row.min_x) left = row.min_x;
+    if (right > row.max_x) right = row.max_x;
+    for (int x = left; x <= right; ++x) {
+      int dx = (x - center.x) * 16;
+      int light = (moon.phase < 180 ? dx : -dx) - edge + 8;
+      uint8_t ink = blend(GColorBlack.argb, GColorWhite.argb, light * 16);
+      row.data[x] = blend(row.data[x], ink, (half - abs(dx) + 8) * 16);
+    }
+  }
+  graphics_release_frame_buffer(ctx, fb);
+}
+
+static void lunar_rim(GContext *ctx, GRect bounds, int r, int scale) {
+  int span = lunar_span();
+  if (!span) return;
   int start = moon_polar ? 0 : moon_up;
-  GRect edge = grect_inset(bounds, GEdgeInsets(-3 * scale));
-  arc(ctx, edge, 6 * scale, start, start + span, GColorDarkGray);
-  arc(ctx, edge, 5 * scale, start, start + span, GColorFromHEX(0xAAAAFF));
-  int size = r < 110 ? 4 : 5;
-  int distance = full_dial() ? r - size - 3 : r - 26;
-  moon_disc(ctx, point(center, distance * scale, start + span / 2), size * scale, moon.phase);
+  bool outer = moon_mode == MOON_OUTER;
+  int inset = outer ? -3 : r - inner_radius(r);
+  GRect edge = grect_inset(bounds, GEdgeInsets(inset * scale));
+  arc(ctx, edge, (outer ? 6 : 3) * scale, start, start + span, GColorDarkGray);
+  arc(ctx, edge, (outer ? 5 : 2) * scale, start, start + span, GColorFromHEX(0xAAAAFF));
+}
+
+// Keep sky position independent of the 24-hour visibility arc.
+static void lunar_phase(GContext *ctx, GPoint center, int r, int scale) {
+  if (moon_index < 0 || large_moon()) return;
+  if (moon_angle == -32768) return;
+  int size = r < 110 ? 4 : 6;
+  int distance = inner_radius(r) - size - 5;
+  moon_disc(ctx, hand_point(center, distance * scale, moon_angle & 65535), size * scale, moon.phase);
 }
 
 static void backdrop(GContext *ctx, GRect bounds, GPoint center, int r, bool with_details, int scale) {
@@ -242,112 +379,115 @@ static void backdrop(GContext *ctx, GRect bounds, GPoint center, int r, bool wit
   // Bleed edge arcs outwards without shifting their inner boundary.
   const int bleed = 3;
   GRect edge = grect_inset(bounds, GEdgeInsets(-bleed * scale));
-  int width = (full_dial() ? r : 38) + bleed;
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  int width = (full_dial() ? r : daylight_width(r)) + bleed;
+  GColor day = dial_color(rise), night_color = dial_color(sunset);
+  graphics_context_set_fill_color(ctx, day);
   graphics_fill_circle(ctx, center, r * scale);
-  arc(ctx, edge, width * scale, sunset, rise, GColorBlack);
+  arc(ctx, edge, width * scale, sunset, rise, night_color);
   int night = (rise - sunset + 1440) % 1440;
   int twilight = forecast.twilight < night / 2 ? forecast.twilight : night / 2;
-  arc(ctx, edge, width * scale, rise - twilight, rise, GColorDarkGray);
-  arc(ctx, edge, width * scale, sunset, sunset + twilight, GColorDarkGray);
+  GColor dusk = {.argb = blend(night_color.argb, day.argb, 86)};
+  arc(ctx, edge, width * scale, rise - twilight, rise, dusk);
+  arc(ctx, edge, width * scale, sunset, sunset + twilight, dusk);
+  if (!full_dial()) {
+    graphics_context_set_fill_color(ctx, GColorWhite);
+    graphics_fill_circle(ctx, center, (r + bleed - width) * scale);
+  }
 
-  int rim = rim_width(r);
-  if (rim) {
-    const GColor blues[] = {GColorClear,      GColorCeleste,  GColorElectricBlue,
+  if (overlay) {
+    bool outer = outer_forecast();
+    // Leave two clear pixels between the night band and the inner forecast.
+    int inset = forecast_inset(r);
+    GRect band = outer ? edge : grect_inset(bounds, GEdgeInsets(inset * scale));
+    int depth = band_depth(r);
+    if (!outer && with_details && r < 110 && depth > 8) depth = 8;
+    const GColor blues[] = {GColorClear, GColorCeleste, GColorElectricBlue,
                             GColorPictonBlue, GColorBlueMoon, GColorCobaltBlue};
-    for (int i = 0; i < 96; i++) {
+    int step = tides ? 60 : 15;
+    int count = 1440 / step;
+    for (int i = 0; i < count; i++) {
       int value = (forecast.levels[i / 8] >> ((i % 8) * 4)) & 15;
       if (!value) continue;
-      int start = i * 15;
-      int thickness = design == RIM ? rim : 1 + (value * (rim - 1) + 7) / 15;
-      // Preserve the probability palette. Separate light showers from steady rain.
-      int shade = design == RIM ? value
-                  : value <= 2  ? 1
-                  : value <= 4  ? 2
-                  : value <= 7  ? 3
-                  : value <= 11 ? 4
-                                : 5;
+      int start = i * step;
+      int thickness = (design & BARS) ? 1 + (value * (depth - 1) + 7) / 15 : depth;
+      // Probability uses five levels. Rain rate and sea level use fifteen.
+      int shade = tides ? (value + 2) / 3 : value;
       GColor color = blues[shade > 5 ? 5 : shade];
-      while (i < 95) {
+      if (!tides && (design & BARS)) {
+        int base = r < 110 ? 3 : 5;
+        thickness = base + ((value - 1) * (depth - base) + 7) / 14;
+        color = value <= 2 ? GColorFromHEX(0x00FFFF) :
+                value <= 4 ? GColorFromHEX(0x00AAFF) :
+                value <= 7 ? GColorFromHEX(0x0055FF) :
+                value <= 11 ? GColorFromHEX(0x0055AA) : GColorFromHEX(0x005555);
+      }
+      while (i + 1 < count) {
         int next = i + 1;
         if (((forecast.levels[next / 8] >> ((next % 8) * 4)) & 15) != (uint32_t)value) break;
         i++;
       }
-      arc(ctx, edge, (thickness + bleed) * scale, start, (i + 1) * 15, color);
-    }
-  } else if (overlay) {
-    GRect band = design == FULL ? bounds : grect_inset(bounds, GEdgeInsets(33 * scale));
-    for (int h = 0; h < 24; h++) {
-      int value = (forecast.levels[h / 8] >> (4 * (h % 8))) & 15;
-      if (!value) continue;
-      int from = h * 60;
-      if (design == TIDES) {
-        // Keep room for the high/low labels on the 180px dial.
-        int thickness = with_details && r < 110 ? 1 + value / 3 : value + 2;
-        arc(ctx, band, thickness * scale, from, from + 60,
-            daytime(from) ? GColorPictonBlue : GColorOxfordBlue);
-      } else {
-        GColor blue = value == 1 ? GColorCeleste : value == 2 ? GColorPictonBlue : GColorBlueMoon;
-        // Leave the outer edge of the full dial clear for daylight and twilight.
-        GRect rain = design == FULL ? grect_inset(band, GEdgeInsets(14 * scale)) : band;
-        // A single arc avoids fine seams between equal adjacent hours.
-        while (h < 23) {
-          int next = h + 1;
-          int level = (forecast.levels[next / 8] >> (4 * (next % 8))) & 15;
-          if (level != value) break;
-          h++;
-        }
-        arc(ctx, rain, (design == FULL ? r - 14 : 10) * scale, from, (h + 1) * 60, blue);
-      }
+      arc(ctx, band, (thickness + (outer ? bleed : 0)) * scale, start, (i + 1) * step,
+          color);
     }
   }
 
-  lunar_rim(ctx, bounds, center, r, scale);
+  if (large_moon()) {
+    GRect outline = grect_inset(bounds, GEdgeInsets((r - inner_radius(r) + 3) * scale));
+    arc(ctx, outline, 2 * scale, 0, 1440, GColorLightGray);
+  }
+  lunar_rim(ctx, bounds, r, scale);
   if (drawing_arcs) fctx_deinit_context(&vector);
   drawing_arcs = false;
+  if (large_moon()) draw_moon_centre(ctx, center, r, scale);
   background = frame_cache_create(ctx, 12000);
 }
+
+#include "zone_lines.h"
 
 static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, bool with_details, int scale,
                  int32_t a) {
   bool zoom = scale > 1;
   int rim = rim_width(r);
   backdrop(ctx, bounds, center, r, with_details, scale);
-  // Draw the thicker hand behind the hour labels so it never erases a numeral.
-  hand_stroke(ctx, center, r, minute, a, scale, false);
+  // The local hand, numerals and centre pin always stay in front.
+  bool crowded = hands[1].city && !zoom && zone_lines(ctx, center, r, minute, a, time(NULL) / 60);
+  hand_stroke(ctx, center, r, minute, a, scale, false, hands);
+#ifdef PBL_PLATFORM_GABBRO
+  if (!zoom && hands[0].label[0]) {
+    city_label(ctx, center, a, (r - rim / 2) / 2, 0, 0, 60, full_dial() ? dial_color(minute) : GColorWhite);
+    crowded |= abs(minute % 720 - 360) < 55;
+  }
+#endif
   if (!zoom) center_pin(ctx, center, scale);
   GFont small = fonts_get_system_font(FONT_KEY_GOTHIC_14);
-  for (int m = 0; m < 1440; m += design == FULL ? 60 : 15) {
+  for (int m = 0; m < 1440; m += 15) {
     // Only draw marks in the visible sector of the magnified dial.
     if (zoom && abs((m - minute + 2160) % 1440 - 720) > 150) continue;
     bool major = m % 360 == 0;
-    int outer = r - (full_dial() ? rim + 1 : 18);
-    int len = design >= RIM    ? (major         ? 10
+    int outer = r - rim - (ticks_outside ? 1 : 18);
+    int len = ticks_outside ? (major         ? 10
                                   : m % 60 == 0 ? 6
                                   : m % 30 == 0 ? 4
                                                 : 2)
-              : design == FULL ? (major          ? 12
-                                  : m % 180 == 0 ? 8
-                                                 : 5)
                                : (m % 60 == 0   ? 14
                                   : m % 30 == 0 ? 10
                                                 : 5);
-    if (!zoom && !full_dial()) {
+    if (!zoom && !ticks_outside) {
       outer -= 3;
       len -= 3;
     }
-    GColor fg = daytime(m) ? GColorBlack : GColorWhite;
-    GColor bg = daytime(m) ? GColorWhite : GColorBlack;
+    GColor fg = contrast(dial_color(m));
+    GColor bg = contrast(fg);
     graphics_context_set_stroke_color(ctx, fg);
-    graphics_context_set_stroke_width(ctx, (full_dial() && major ? 2 : 1) * scale);
+    graphics_context_set_stroke_width(ctx, (ticks_outside && major ? 2 : 1) * scale);
     if (zoom || !fine_marker(ctx, center, outer, len, m, fg))
       graphics_draw_line(ctx, point(center, outer * scale, m), point(center, (outer - len) * scale, m));
     if (m % 60) continue;
     int hour = m / 60;
     char label[12];
     snprintf(label, sizeof label, "%d", use12 ? (hour + 11) % 12 + 1 : hour);
-    int inset = full_dial() ? rim + (r < 110 ? 17 : 19) : 11;
-    if (zoom) inset = full_dial() ? rim + (major ? 22 : 19) : 10;
+    int inset = rim + (ticks_outside ? (r < 110 ? 17 : 19) : 11);
+    if (zoom) inset = rim + (ticks_outside ? (major ? 22 : 19) : 10);
     GPoint p = point(center, (r - inset) * scale, m);
     if (zoom) {
       if (p.x < -44 || p.x > 2 * r + 44 || p.y < -37 || p.y > 2 * r + 37) continue;
@@ -362,7 +502,7 @@ static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, 
     // Keep the two-digit hours separated across the narrowest rainfall dial.
     int em = r < 110 ? (rim >= 16 ? 13 : 14) : 16;
     if (vector_label(ctx, p, label, fg, bg, em)) continue;
-    GFont font = !full_dial()
+    GFont font = !ticks_outside
                      ? small
                      : fonts_get_system_font(major ? FONT_KEY_GOTHIC_14_BOLD : FONT_KEY_FONT_FALLBACK);
     for (int dx = -1; dx <= 1; dx++) {
@@ -372,27 +512,17 @@ static void dial(GContext *ctx, GRect bounds, GPoint center, int r, int minute, 
     }
     text(ctx, label, font, GRect(p.x - 11, p.y - 9, 22, 18), fg);
   }
-  if (full_dial()) hand_stroke(ctx, center, r, minute, a, scale, true);
-  if (!zoom && !full_dial() && !with_details) {
+  // Draw the fine tip over the hour track in both forecast positions.
+  hand_stroke(ctx, center, r, minute, a, scale, true, hands);
+  lunar_phase(ctx, center, r, scale);
+  if (!zoom && !full_dial() && !large_moon() && !with_details && !crowded) {
     int offset = (r - 48) * 2 / 3;
+    if (moon_index >= 0 && offset > inner_radius(r) - 29)
+      offset = inner_radius(r) - 29;
+    if (offset < 22) return;
     text(ctx, "AM", small, GRect(center.x - offset - 12, center.y - 8, 24, 18), GColorDarkGray);
     text(ctx, "PM", small, GRect(center.x + offset - 12, center.y - 8, 24, 18), GColorDarkGray);
   }
-}
-
-// Sorted local minutes, with tomorrow's events starting at 1440.
-static int next_event(const char *list, int now) {
-  if (!*list) return -1;
-  int value = 0;
-  while (*list) {
-    if (*list == ',') {
-      if (value >= now) return value;
-      value = 0;
-    } else
-      value = value * 10 + *list - '0';
-    list++;
-  }
-  return value >= now ? value : -1;
 }
 
 // A one-pixel outline keeps the dial visible behind the wrist-flick labels.
@@ -406,61 +536,23 @@ static void detail_label(GContext *ctx, const char *label, GFont font, int x, in
   text(ctx, label, font, GRect(x - 60, y, 120, 34), ink);
 }
 
-static void lunar_times(GContext *ctx, GPoint center, int y, GFont font) {
-  if (moon_polar) {
-    detail_label(ctx, moon_above ? "Moon up" : "Moon down", font, center.x, y, GColorBlack);
-    return;
-  }
-  GColor ink = GColorFromHEX(0xAAAAFF);
-  for (int i = 0; i < 2; i++) {
-    int m = i ? moon_down : moon_up;
-    int x = center.x + (i ? 1 : -1) * (center.x < 110 ? 21 : 25);
-    char value[16];
-    snprintf(value, sizeof value, "%02d:%02d", m / 60, m % 60);
-    detail_label(ctx, value, font, x + 4, y, ink);
-    int tip = y + (i ? 12 : 5), sign = i ? -1 : 1;
-    int ax = x - 15;
-    for (int outline = 1; outline >= 0; outline--) {
-      graphics_context_set_stroke_width(ctx, outline ? 3 : 1);
-      graphics_context_set_stroke_color(ctx, outline ? GColorBlack : ink);
-      GPoint end = GPoint(ax, tip);
-      graphics_draw_line(ctx, end, GPoint(ax, tip + sign * 7));
-      graphics_draw_line(ctx, end, GPoint(ax - 2, tip + sign * 2));
-      graphics_draw_line(ctx, end, GPoint(ax + 2, tip + sign * 2));
-    }
-  }
-}
-
-static void details(GContext *ctx, GPoint center, struct tm *local, bool stale, bool quiet) {
+static void details(GContext *ctx, GPoint center, struct tm *local, bool stale) {
   int x = center.x, y = center.y;
   bool compact = x < 110;
   GFont small = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
   GFont clock = fonts_get_system_font(compact ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_28_BOLD);
   GFont date = compact ? small : fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  GColor lower = full_dial() ? GColorWhite : GColorBlack;
+  GColor lower = full_dial() ? contrast(dial_color(0)) : GColorBlack;
+  GColor upper = full_dial() ? contrast(dial_color(720)) : GColorBlack;
   char line[32];
   strftime(line, sizeof line, use12 ? "%I:%M %p" : "%H:%M", local);
-  detail_label(ctx, line, clock, x, y - (compact ? 35 : 50), GColorBlack);
+  detail_label(ctx, line, clock, x, y - (compact ? 35 : 50), upper);
   strftime(line, sizeof line, compact ? "%d %b" : "%a %d %b", local);
   detail_label(ctx, line, date, x, y + (compact ? 10 : 17), lower);
   snprintf(line, sizeof line, "%d%%", battery);
   detail_label(ctx, line, small, x - (compact ? 27 : 44), y - 9, lower);
-  bool extra = stale || (design == TIDES && overlay);
-  if (moon_index >= 0) {
-    int lunar_y = quiet && !extra ? y - (compact ? 49 : 65) : y + (compact ? 26 : 42);
-    lunar_times(ctx, center, lunar_y, small);
-  }
-  int extra_y = (quiet || moon_index >= 0) ? y - (compact ? 49 : 65) : y + (compact ? (stale ? 26 : 23) : 42);
   if (stale) {
-    detail_label(ctx, "Check Settings", small, x, extra_y, (quiet || moon_index >= 0) ? GColorBlack : lower);
-  } else if (design == TIDES && overlay) {
-    int now = local->tm_hour * 60 + local->tm_min;
-    for (int i = 0; i < 2; i++) {
-      int t = next_event(i ? forecast.lows : forecast.highs, now);
-      if (t < 0) continue;
-      snprintf(line, sizeof line, "%s %02d:%02d%s", i ? "L" : "H", t / 60 % 24, t % 60, t >= 1440 ? "+" : "");
-      detail_label(ctx, line, small, x + (i ? 1 : -1) * (compact ? 25 : 32), extra_y, GColorBlack);
-    }
+    detail_label(ctx, "Check Settings", small, x, y - (compact ? 49 : 65), upper);
   }
 }
 
@@ -484,7 +576,7 @@ static void draw(Layer *layer, GContext *ctx) {
   bool stale = !DEMO && (!forecast.synced || now < forecast.synced || now - forecast.synced >= 6 * 3600 ||
                          synced.tm_yday != local->tm_yday);
   int minute = local->tm_hour * 60 + local->tm_min;
-  bool zoom = (detail_mode == TAP_ZOOM || detail_mode == LIGHT_ZOOM) && details_visible;
+  bool zoom = zoom_timer || (detail_mode == LIGHT_ZOOM && details_visible);
   if (sweep_timer) app_timer_cancel(sweep_timer);
   int interval = zoom ? 1 : 15;
   int delay = interval - local->tm_sec % interval;
@@ -518,9 +610,17 @@ static void draw(Layer *layer, GContext *ctx) {
     int offset = 0;
     if ((minute < 180 || minute > 1260) && abs(dx) < clearance)
       offset = dx < 0 ? clearance + dx : dx - clearance;
-    if (details_visible && moon_index >= 0 && (stale || (design == TIDES && overlay))) {
-      offset = center.x < 110 ? 28 : 44;
-      south = 0;
+    // Leave the lower orbit clear when Quiet Time and the Moon meet.
+    if (moon_index >= 0 && !large_moon() && !moon_above && moon_angle != -32768) {
+      int size = r < 110 ? 4 : 6;
+      GPoint pos = hand_point(GPointZero, inner_radius(r) - size - 5, moon_angle);
+      int gap = icon.size.w / 2 + size + 2;
+      if (abs(pos.y - south) < icon.size.h / 2 + size + 2 && abs(pos.x - offset) < gap) {
+        int left = pos.x - gap, right = pos.x + gap;
+        offset = abs(left) <= abs(right) ? left : right;
+        if ((minute < 180 || minute > 1260) && abs(offset - dx) < clearance)
+          offset = offset == left ? right : left;
+      }
     }
     icon.origin = GPoint(center.x + offset - icon.size.w / 2, center.y + south - icon.size.h / 2);
     graphics_context_set_compositing_mode(ctx, GCompOpSet);
@@ -533,7 +633,7 @@ static void draw(Layer *layer, GContext *ctx) {
     text(ctx, "!", fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD), GRect(p.x - 6, p.y - 9, 12, 18),
          GColorBlack);
   }
-  if (details_visible) details(ctx, center, local, stale, quiet);
+  if (details_visible) details(ctx, center, local, stale);
 }
 
 static void hide_details(void *unused) {
@@ -554,8 +654,30 @@ static void show_hint(void) {
   layer_mark_dirty(canvas);
 }
 
+static void end_zoom(void *unused) {
+  zoom_timer = NULL;
+  zoom_anchor = 0;
+  layer_mark_dirty(canvas);
+}
+
+static void toggle_zoom(void) {
+  if (zoom_timer) {
+    app_timer_cancel(zoom_timer);
+    end_zoom(NULL);
+  } else if (detail_mode == LIGHT_ZOOM && details_visible) {
+    if (detail_timer) app_timer_cancel(detail_timer);
+    expire_hint(NULL);
+  } else {
+    // Keep the underlying hint's timer independent of the magnifier.
+    zoom_timer = app_timer_register(zoom_limit * 1000, end_zoom, NULL);
+    layer_mark_dirty(canvas);
+  }
+}
+
 static void tap(AccelAxisType axis, int32_t direction) {
-  if (detail_mode != FLICK && detail_mode != TAP_ZOOM) return;
+  if (detail_mode != FLICK || zoom_timer) return;
+  // Glass-normal impulses belong to the knock detector when enabled.
+  if (tap_zoom && (axis == ACCEL_AXIS_Z || knock.cooldown)) return;
   if (detail_timer) {
     app_timer_cancel(detail_timer);
     hide_details(NULL);
@@ -567,19 +689,18 @@ static void tap(AccelAxisType axis, int32_t direction) {
 }
 
 static void motion(AccelData *samples, uint32_t count) {
-  if (detail_mode == TAP_ZOOM) {
-    for (uint32_t i = 0; i < count; ++i) {
-      AccelData *a = &samples[i];
-      if (knock_sample(&knock, a->x, a->y, a->z, a->did_vibrate)) tap(ACCEL_AXIS_Z, 1);
-    }
-    return;
-  }
-  if (detail_mode != HOLD) return;
-  // Count samples at 10 Hz. Wall-clock timestamps can jump between batches.
   for (uint32_t i = 0; i < count; ++i) {
     AccelData *a = &samples[i];
-    tilt_update(&tilt, a->x, a->y, a->z, a->did_vibrate, hint_delay);
+    if (tap_zoom) {
+      if (knock_sample(&knock, a->x, a->y, a->z, a->did_vibrate)) toggle_zoom();
+      // Tilt delays count 10 Hz ticks even on the shared 50 Hz stream.
+      if (++tilt_phase < 5) continue;
+      tilt_phase = 0;
+    }
+    if (detail_mode == HOLD)
+      tilt_update(&tilt, a->x, a->y, a->z, a->did_vibrate, hint_delay);
   }
+  if (detail_mode != HOLD) return;
   if (tilt.visible) {
     show_hint();
   } else if (details_visible || hint_expired) {
@@ -617,34 +738,36 @@ static void stop_gesture(void) {
 #ifdef PBL_PLATFORM_GABBRO
   if (detail_mode == BACKLIGHT || detail_mode == LIGHT_ZOOM) backlight_service_unsubscribe();
 #endif
-  if (detail_mode == HOLD || detail_mode == TAP_ZOOM) accel_data_service_unsubscribe();
+  if (detail_mode == HOLD || tap_zoom) accel_data_service_unsubscribe();
   if (detail_mode == FLICK) accel_tap_service_unsubscribe();
   if (detail_timer) app_timer_cancel(detail_timer);
   detail_timer = NULL;
   hint_expired = false;
+  if (zoom_timer) app_timer_cancel(zoom_timer);
+  zoom_timer = NULL;
+  zoom_anchor = 0;
+  tilt_phase = 0;
   tilt = (Tilt){0};
   details_visible = false;
 }
 
 static void start_gesture(int mode) {
   detail_mode = mode;
-  if (mode == DETAILS_OFF) return;
+
 #ifdef PBL_PLATFORM_GABBRO
   if (mode == BACKLIGHT || mode == LIGHT_ZOOM) {
     backlight_service_subscribe(backlight_changed);
     if (light_is_on()) backlight_changed(true);
-    return;
   }
 #endif
-  if (mode == TAP_ZOOM) {
+  if (mode == FLICK) accel_tap_service_subscribe(tap);
+  if (tap_zoom) {
     knock = (Knock){0};
     accel_data_service_subscribe(5, motion);
     accel_service_set_sampling_rate(ACCEL_SAMPLING_50HZ);
   } else if (mode == HOLD) {
     accel_data_service_subscribe(3, motion);
     accel_service_set_sampling_rate(ACCEL_SAMPLING_10HZ);
-  } else {
-    accel_tap_service_subscribe(tap);
   }
 }
 
@@ -666,30 +789,32 @@ static void battery_changed(BatteryChargeState state) {
 #define GET(name) dict_find(iter, MESSAGE_KEY_KEY_##name)
 static void receive(DictionaryIterator *iter, void *context) {
   invalidate_background();
-  Tuple *style = GET(BLACK_HAND);
-  if (style && (!persist_exists(BLACK_HAND) || black_hand != (style->value->int32 != 0))) {
-    black_hand = style->value->int32 != 0;
-    if (!DEMO) persist_write_bool(BLACK_HAND, black_hand);
-    layer_mark_dirty(canvas);
-  }
+  receive_hands(GET(HANDS));
   if (DEMO) return;
-  Tuple *enabled = GET(MOON);
-  if (enabled && moon_enabled != (enabled->value->int32 != 0)) {
-    moon_enabled = enabled->value->int32 != 0;
-    persist_write_bool(MOON_ENABLED, moon_enabled);
-    if (!moon_enabled) {
+  Tuple *mode_tuple = GET(MOON);
+  if (mode_tuple && mode_tuple->value->uint32 <= MOON_CENTRE &&
+      moon_mode != mode_tuple->value->int32) {
+    moon_mode = mode_tuple->value->int32;
+    persist_write_int(MOON_DISPLAY, moon_mode);
+    if (moon_mode == MOON_OFF) {
       moon = (LunarCache){0};
       persist_delete(MOON_CACHE);
     }
   }
   Tuple *epoch = GET(MOON_EPOCH), *phase = GET(MOON_PHASE);
-  if (moon_enabled && epoch && phase) {
+  if (moon_mode && epoch && phase) {
     Tuple *up[] = {GET(MOON_RISE0), GET(MOON_RISE1), GET(MOON_RISE2)};
     Tuple *down[] = {GET(MOON_SET0), GET(MOON_SET1), GET(MOON_SET2)};
+    Tuple *peak[] = {GET(MOON_PEAK0), GET(MOON_PEAK1), GET(MOON_PEAK2)};
+    Tuple *low[] = {GET(MOON_LOW0), GET(MOON_LOW1), GET(MOON_LOW2)};
+    Tuple *previous = GET(MOON_PREV_SET);
     moon = (LunarCache){.epoch = epoch->value->int32, .phase = phase->value->int32};
+    if (previous) moon.previous_set = previous->value->int32;
     for (int i = 0; i < 3 && up[i] && down[i]; i++) {
       moon.rise[i] = up[i]->value->int32;
       moon.set[i] = down[i]->value->int32;
+      if (low[i]) moon.low[i] = low[i]->value->int32;
+      if (peak[i]) moon.peak[i] = peak[i]->value->int32;
     }
     persist_write_data(MOON_CACHE, &moon, sizeof moon);
     layer_mark_dirty(canvas);
@@ -699,15 +824,29 @@ static void receive(DictionaryIterator *iter, void *context) {
   int mode = gesture ? gesture->value->int32 : detail_mode;
 #ifndef PBL_PLATFORM_GABBRO
   if (mode == BACKLIGHT) mode = HOLD;
-  if (mode == LIGHT_ZOOM) mode = TAP_ZOOM;
+  if (mode == LIGHT_ZOOM) mode = LEGACY_TAP_ZOOM;
 #endif
   if (mode < FLICK || mode > LIGHT_ZOOM) mode = detail_mode;
+  Tuple *tap_setting = GET(TAP_ZOOM), *duration = GET(ZOOM_LIMIT);
+  bool enable = tap_setting ? tap_setting->value->int32 != 0 : tap_zoom;
+  int zoom_seconds = duration ? duration->value->int32 : zoom_limit;
+  if (mode == LEGACY_TAP_ZOOM) {
+    mode = DETAILS_OFF;
+    enable = true;
+    zoom_seconds = limit ? limit->value->int32 : 6;
+  }
+  if (zoom_seconds < 2 || zoom_seconds > 15) zoom_seconds = 6;
   int ticks = delay ? delay->value->int32 : hint_delay;
   int seconds = limit ? limit->value->int32 : hint_limit;
   if (ticks < 0 || ticks > 50) ticks = hint_delay;
   if (seconds < 0 || seconds > 15) seconds = hint_limit;
-  if (mode != detail_mode || ticks != hint_delay || seconds != hint_limit) {
+  if (mode != detail_mode || ticks != hint_delay || seconds != hint_limit ||
+      enable != tap_zoom || zoom_seconds != zoom_limit) {
     stop_gesture();
+    tap_zoom = enable;
+    zoom_limit = zoom_seconds;
+    persist_write_bool(ENABLE_TAP_ZOOM, tap_zoom);
+    persist_write_int(ZOOM_LIMIT, zoom_limit);
     hint_delay = ticks;
     hint_limit = seconds;
     persist_write_int(HINT_DELAY, ticks);
@@ -716,21 +855,34 @@ static void receive(DictionaryIterator *iter, void *context) {
     start_gesture(mode);
     layer_mark_dirty(canvas);
   }
-  if (GET(PREVIEW_ZOOM) && detail_mode == TAP_ZOOM && !details_visible) {
-    tap(ACCEL_AXIS_X, 1);
-  }
+  if (GET(PREVIEW_ZOOM) && tap_zoom && !zoom_timer && !(detail_mode == LIGHT_ZOOM && details_visible)) toggle_zoom();
   bool save_forecast = false;
+  Tuple *colors = GET(DIAL_COLORS);
+  if (colors && dial_colors != (colors->value->int32 & 4095)) {
+    dial_colors = colors->value->uint32 & 4095;
+    persist_write_int(DIAL_COLORS, dial_colors);
+  }
   Tuple *choice = GET(DESIGN);
   if (choice) {
-    int selected = choice->value->int32;
-    if (selected < FULL || selected > RAINFALL) return;
-    if (selected != design) {
-      // Preserve daylight, but don't decode probability as tide height or vice versa.
+    int encoded = choice->value->int32;
+    int selected = encoded & ~TIDE_FLAG;
+    bool marine = encoded & TIDE_FLAG;
+    if (selected < LAYOUT || selected >= LAYOUT + 8) return;
+    // Geometry and palette changes can reuse the same cached samples.
+    if (marine != tides || (!marine && ((selected ^ design) & BARS))) {
       forecast = (Forecast){.twilight = forecast.twilight};
       save_forecast = true;
-      design = selected;
-      persist_write_int(FACE, design);
     }
+    if (selected != design || marine != tides || persist_read_int(FACE) != encoded) {
+      design = selected;
+      tides = marine;
+      persist_write_int(FACE, encoded);
+    }
+  }
+  Tuple *order = GET(TICKS_OUTSIDE);
+  if (order && (!persist_exists(TICKS_OUTSIDE) || ticks_outside != (order->value->int32 != 0))) {
+    ticks_outside = order->value->int32 != 0;
+    persist_write_bool(TICKS_OUTSIDE, ticks_outside);
   }
   Tuple *format = GET(USE_12H), *show = GET(SHOW_OVERLAY);
   if (format && use12 != (format->value->int32 != 0))
@@ -747,7 +899,7 @@ static void receive(DictionaryIterator *iter, void *context) {
   Tuple *levels[] = {GET(LEVELS_0), GET(LEVELS_1), GET(LEVELS_2),  GET(LEVELS_3),
                      GET(LEVELS_4), GET(LEVELS_5), GET(LEVELS_6),  GET(LEVELS_7),
                      GET(LEVELS_8), GET(LEVELS_9), GET(LEVELS_10), GET(LEVELS_11)};
-  int count = design >= RIM ? 12 : 3;
+  int count = tides ? 3 : 12;
   bool complete = true;
   for (int i = 0; i < count; i++)
     if (!levels[i]) complete = false;
@@ -768,12 +920,16 @@ static void tick(struct tm *local, TimeUnits changed) {
   time_t now = time(NULL);
   struct tm clock = *local;
   bool previous_day = localtime(&forecast.synced)->tm_yday != clock.tm_yday;
-  if (!DEMO && !clock.tm_min &&
-      (clock.tm_hour % 3 == 0 || previous_day || !forecast.synced || now < forecast.synced ||
-       now - forecast.synced >= 3 * 3600)) {
+  bool refresh = !clock.tm_min && (clock.tm_hour % 3 == 0 || previous_day || !forecast.synced ||
+                                    now < forecast.synced || now - forecast.synced >= 3 * 3600);
+  bool missing_moon = moon_mode && clock.tm_min % 15 == 0 && lunar_interval(&moon, now / 60) < 0;
+  bool rain_due = overlay && !tides && clock.tm_min % 30 == 0;
+  if (!DEMO && (refresh || missing_moon || rain_due)) {
     DictionaryIterator *out;
     if (app_message_outbox_begin(&out) == APP_MSG_OK) {
-      dict_write_uint8(out, MESSAGE_KEY_KEY_REFRESH, 1);
+      // Extra rain updates can skip the lunar calculations unless due too.
+      int request = refresh || (rain_due && missing_moon) ? 1 : rain_due ? 3 : 2;
+      dict_write_uint8(out, MESSAGE_KEY_KEY_REFRESH, request);
       app_message_outbox_send();
     }
   }
@@ -791,15 +947,28 @@ static void focus_changed(bool focused) {
 }
 
 int main(void) {
-  if (!DEMO && persist_exists(FACE)) design = persist_read_int(FACE);
-  black_hand = !DEMO && persist_exists(BLACK_HAND) ? persist_read_bool(BLACK_HAND) : !full_dial();
+  if (!DEMO && persist_exists(DIAL_COLORS)) dial_colors = persist_read_int(DIAL_COLORS);
+  if (!DEMO && persist_get_size(HAND_SETTINGS) == sizeof hands)
+    persist_read_data(HAND_SETTINGS, hands, sizeof hands);
+  if (!DEMO && persist_exists(FACE)) {
+    int encoded = persist_read_int(FACE);
+    if (encoded >= LAYOUT && encoded < 2 * LAYOUT) {
+      design = encoded & ~TIDE_FLAG;
+      tides = encoded & TIDE_FLAG;
+    }
+  }
+  // Existing installs used outside ticks only with the outer forecast.
+  ticks_outside = !DEMO && persist_exists(TICKS_OUTSIDE) ? persist_read_bool(TICKS_OUTSIDE) : outer_forecast();
   if (persist_exists(RISE)) rise = persist_read_int(RISE);
   if (persist_exists(SET)) sunset = persist_read_int(SET);
   if (persist_exists(USE_12H)) use12 = persist_read_bool(USE_12H);
   if (persist_exists(OVERLAY)) overlay = persist_read_bool(OVERLAY);
-  persist_read_data(FORECAST, &forecast, sizeof forecast);
-  if (!DEMO && persist_exists(MOON_ENABLED)) moon_enabled = persist_read_bool(MOON_ENABLED);
-  if (moon_enabled) persist_read_data(MOON_CACHE, &moon, sizeof moon);
+  if (persist_read_int(FACE) >= LAYOUT) persist_read_data(FORECAST, &forecast, sizeof forecast);
+  if (!DEMO && persist_exists(MOON_DISPLAY)) {
+    moon_mode = persist_get_size(MOON_DISPLAY) == 1 ? persist_read_bool(MOON_DISPLAY)
+                                                   : persist_read_int(MOON_DISPLAY);
+  }
+  if (moon_mode) persist_read_data(MOON_CACHE, &moon, sizeof moon);
   if (DEMO) {
     time_t now = time(NULL);
     struct tm *local = localtime(&now);
@@ -814,16 +983,15 @@ int main(void) {
     overlay = true;
     forecast =
         (Forecast){.twilight = 40, .synced = time(NULL), .highs = "312,1050,1815", .lows = "684,1426,2165"};
-    uint32_t rain[] = {0x00122300, 0x23321000, 0x00000112};
     uint32_t tide[] = {0xADEFDB74, 0x74211247, 0x1247ADEF};
-    if (design >= RIM) {
+    if (!tides) {
       uint32_t chance[] = {0,          0x45543210, 0x00000123, 0,          0,          0x32100000,
                            0x45555543, 0x12334444, 0x00000111, 0x32100000, 0x00000123, 0};
       uint32_t amount[] = {0,          0x8BA43210, 0x00000135, 0,          0,          0x32100000,
                            0x8CFEB653, 0x23465769, 0x00000111, 0x42100000, 0x00000123, 0};
-      memcpy(forecast.levels, design == RIM ? chance : amount, sizeof amount);
+      memcpy(forecast.levels, (design & BARS) ? amount : chance, sizeof amount);
     } else
-      memcpy(forecast.levels, design == TIDES ? tide : rain, sizeof rain);
+      memcpy(forecast.levels, tide, sizeof tide);
   }
   quiet_mouse = gbitmap_create_with_resource(RESOURCE_ID_QUIET_MOUSE);
   window = window_create();
@@ -841,7 +1009,15 @@ int main(void) {
   battery_state_service_subscribe(battery_changed);
   if (!DEMO && persist_exists(HINT_DELAY)) hint_delay = persist_read_int(HINT_DELAY);
   if (!DEMO && persist_exists(HINT_LIMIT)) hint_limit = persist_read_int(HINT_LIMIT);
-  start_gesture(initial_mode());
+  int mode = initial_mode();
+  tap_zoom = !DEMO && persist_read_bool(ENABLE_TAP_ZOOM);
+  if (!DEMO && persist_exists(ZOOM_LIMIT)) zoom_limit = persist_read_int(ZOOM_LIMIT);
+  if (mode == LEGACY_TAP_ZOOM) {
+    mode = DETAILS_OFF;
+    tap_zoom = true;
+    zoom_limit = hint_limit ? hint_limit : 6;
+  }
+  start_gesture(mode);
   app_event_loop();
   stop_gesture();
   battery_state_service_unsubscribe();
@@ -849,6 +1025,9 @@ int main(void) {
   app_focus_service_unsubscribe();
   if (sweep_timer) app_timer_cancel(sweep_timer);
   invalidate_background();
+#ifdef PBL_PLATFORM_GABBRO
+  if (city_font) ffont_destroy(city_font);
+#endif
   if (digits) ffont_destroy(digits);
   if (zoom_font) fonts_unload_custom_font(zoom_font);
   if (quiet_mouse) gbitmap_destroy(quiet_mouse);

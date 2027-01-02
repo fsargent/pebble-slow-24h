@@ -1,0 +1,13 @@
+One hand makes one turn a day. Noon is at the top, midnight at the bottom. See how much daylight is left, when rain is coming and when the Moon will be above the horizon.
+
+Choose 12- or 24-hour numerals, put the ticks inside or outside the numbers, and pick your day and night colours. Keep the centre white or let daylight and twilight fill the dial.
+
+Show rain as a rim or bars inside or outside the hour track. Taller bars mean heavier rain. Set a minimum threshold, switch to estimated tides or hide the forecast entirely.
+
+Follow moonrise and moonset on a lavender arc. Choose the inner or outer rim and watch the Moon rise on the left, set on the right and dim below the horizon. Or fill the centre with its phase. Moon tracking can also be turned off.
+
+Add up to five time zones with individually coloured thin or tapered hands. Round 2 also shows short labels along the hands. Preview changes in the Pebble app before saving.
+
+Tap to magnify the dial 4× and tap again to return. Configure digital time and date separately.
+
+For Pebble Time Round and Round 2. Your phone uses location for daylight, lunar times and Open-Meteo forecasts. Tide estimates from Open-Meteo Marine are unsuitable for navigation.

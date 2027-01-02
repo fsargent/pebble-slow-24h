@@ -1,7 +1,7 @@
 {
   "name": "SingleHanded",
   "author": "fsargent",
-  "version": "1.8.1",
+  "version": "2.0.5",
   "keywords": [
     "pebble-app"
   ],
@@ -50,7 +50,7 @@
       "KEY_LEVELS_11",
       "KEY_DESIGN",
       "KEY_TILT",
-      "KEY_BLACK_HAND",
+      "KEY_HANDS",
       "KEY_HINT_DELAY",
       "KEY_HINT_LIMIT",
       "KEY_MOON",
@@ -62,7 +62,18 @@
       "KEY_MOON_SET1",
       "KEY_MOON_RISE2",
       "KEY_MOON_SET2",
-      "KEY_PREVIEW_ZOOM"
+      "KEY_PREVIEW_ZOOM",
+      "KEY_TAP_ZOOM",
+      "KEY_ZOOM_LIMIT",
+      "KEY_TICKS_OUTSIDE",
+      "KEY_DIAL_COLORS",
+      "KEY_MOON_PEAK0",
+      "KEY_MOON_PEAK1",
+      "KEY_MOON_PEAK2",
+      "KEY_MOON_PREV_SET",
+      "KEY_MOON_LOW0",
+      "KEY_MOON_LOW1",
+      "KEY_MOON_LOW2"
     ],
     "resources": {
       "media": [
@@ -92,6 +103,14 @@
           "type": "raw",
           "name": "ZOOM_VECTOR",
           "file": "ZoomDigits.ffont"
+        },
+        {
+          "type": "raw",
+          "name": "CITY_LETTERS",
+          "file": "CityLetters.ffont",
+          "targetPlatforms": [
+            "gabbro"
+          ]
         }
       ]
     },

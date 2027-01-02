@@ -1,0 +1,1 @@
+Digital details now show time, date and battery without extra rows below the date. Moon and tide information remain on the dial. On either rim, the lunar phase follows the local hand from moonrise to moonset.

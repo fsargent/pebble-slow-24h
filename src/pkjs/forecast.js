@@ -51,19 +51,18 @@ function samples(hourly, key, date) {
 
 // Accumulations are timestamped at the end of their interval. Use the
 // following midnight for the final slice, leaving any DST gap empty.
-function rain(data, design, minRate, minChance) {
-  if (minRate === undefined) minRate = 0.5;
+function rain(data, intensity, minRate, minChance) {
+  if (minRate === undefined) minRate = 0.1;
   if (minChance === undefined) minChance = 30;
-  var fine = design === 4 || design === 5;
-  var series = fine ? data.minutely_15 : data.hourly;
-  var step = fine ? 15 : 60, count = 1440 / step;
+  var series = data.minutely_15;
+  var step = 15, count = 96;
   var date = data.daily.sunrise[0].slice(0, 10);
   var values = new Array(count), valid = 0;
   series.time.forEach(function(t, i) {
     var end = (Date.parse(t.slice(0, 10)) - Date.parse(date)) / 60000 + minutes(t);
     if (end <= 0 || end > 1440 || end % step) return;
     var index = end / step - 1, level;
-    if (design === 5) {
+    if (intensity) {
       var rain = series.rain[i], showers = series.showers[i];
       if (typeof rain !== 'number' || typeof showers !== 'number') return;
       // Expand everyday rain over the full band, keeping the cutoff in mm/h.
@@ -72,8 +71,7 @@ function rain(data, design, minRate, minChance) {
     } else {
       var p = series.precipitation_probability[i];
       if (typeof p !== 'number') return;
-      level = p < minChance ? 0 : fine ? Math.min(5, Math.floor((p + 10) / 20)) :
-        p >= 80 ? 3 : p > 50 ? 2 : p >= 30 ? 1 : 0;
+      level = p < minChance ? 0 : Math.min(5, Math.floor((p + 10) / 20));
     }
     if (values[index] === undefined) valid++;
     values[index] = level;

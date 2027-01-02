@@ -1,0 +1,2 @@
+The Moon travels independently across the upper dial, reaching the top at its local peak. The lavender arc still marks moonrise and moonset. Digital details now show time, date and battery without the extra rows below the date.
+Scrub through a day or the year in Settings to preview daylight, moonrise, moonset and lunar phase. Tap Now to return to the present.

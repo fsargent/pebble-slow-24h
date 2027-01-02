@@ -1,0 +1,3 @@
+SingleHanded 2.0 brings the original dials together in one watchface. Preview 16 layouts, choose day and night colours, and add up to five extra time zones. Each hand has its own colour and thickness.
+
+Choose an outer or inner moonrise arc, fill the centre with the current lunar phase, or switch Moon tracking off. Place rain or tides inside or outside the numbers, switch between a rim and bars, and set tap zoom independently of digital details.

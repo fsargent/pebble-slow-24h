@@ -1,14 +1,15 @@
 """Build a single watchface or simulated fixtures for the screenshot gallery."""
 import argparse
-import base64
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import zipfile
+import zones
+from palette import swatches
 
 root = Path(__file__).resolve().parent
-designs = ['1', '2', '3', '4', '5']
+designs = [str(i) for i in range(16, 24)]
 
 
 def build(number, demo):
@@ -22,18 +23,23 @@ def build(number, demo):
     if (stage / 'src').exists():
         shutil.rmtree(stage / 'src')
     shutil.copytree(root / 'src', stage / 'src')
+    zone_data = zones.generate(json.loads((root / 'cities.json').read_text()), stage / 'src/c/zones.h')
     subprocess.run([root / 'node_modules/.bin/fctx-compiler', 'resources/DejaVuSans.ttf',
                     '-c', '0123456789', '-o', 'resources', '-n', 'ZoomDigits'], cwd=stage, check=True)
+    subprocess.run([root / 'node_modules/.bin/fctx-compiler', 'resources/DejaVuSans.ttf',
+                    '-c', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ ', '-o', 'resources', '-n', 'CityLetters'], cwd=stage, check=True)
     # Pebble's webpack resolves the upstream ES5 distribution directly.
     # Node's package exports only expose the unminified entry for host tests.
     lunar = stage / 'src/pkjs/moon.js'
     lunar.write_text(lunar.read_text().replace("require('astronomy-engine')",
                                                "require('astronomy-engine/astronomy.min.js')"))
     (stage / 'src/c/design.h').write_text(f'#define DEFAULT_DESIGN {number}\n#define DEMO {int(demo)}\n')
-    # Embed the native Round 2 previews in the phone companion for offline settings.
-    previews = [base64.b64encode((root / 'screenshots' / f'gabbro-{n}.png').read_bytes()).decode('ascii')
-                for n in designs]
-    settings = {'id': int(number), 'demo': demo, 'previews': previews,
+    browser = (root / 'node_modules/astronomy-engine/astronomy.browser.min.js').read_text()
+    moon_source = (root / 'src/pkjs/moon.js').read_text()
+    settings = {'astronomy': browser, 'preview': (root / 'src/preview.js').read_text(),
+                'moon': moon_source, 'zones': zone_data, 'picker': (root / 'src/zone-picker.js').read_text(),
+                'dial': (root / 'src/dial-picker.js').read_text(), 'swatches': swatches(),
+                'id': int(number), 'demo': demo,
                 'css': (root / 'src/pkjs/settings.css').read_text()}
     (stage / 'src/pkjs/design.json').write_text(json.dumps(settings))
     subprocess.run(['pebble', 'build', '--sdk', '4.44'], cwd=stage, check=True)
@@ -50,7 +56,7 @@ def build(number, demo):
     label = 'demo-' + number if demo else info['versionLabel']
     dest = stage.parent / f"SingleHanded-{label}.pbw"
     # Retain the SDK's debug bundle locally. The source map duplicates
-    # the companion and all five settings previews in the store download.
+    # the companion and the settings page in the store download.
     if demo:
         shutil.copyfile(bundle, dest)
     else:
@@ -70,5 +76,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--demo', action='store_true', help='Use simulated data for screenshots')
     args = parser.parse_args()
-    for number in designs if args.demo else ['1']:
+    for number in designs + ['30'] if args.demo else ['18']:
         build(number, args.demo)

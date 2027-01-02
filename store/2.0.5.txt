@@ -1,0 +1,1 @@
+Rain updates every 30 minutes. Brighter, taller bars make light showers easier to spot. The default rainfall minimum moves from 0.5 to 0.1 mm/h. You can change it under Rain filters.
