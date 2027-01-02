@@ -35,7 +35,7 @@ SingleHanded uses PBLKit to smooth the dial arcs and zoomed numerals. It caches 
 
 ## Reading the dial
 
-**Midnight** sits at the bottom, **6 am** on the left, **noon** at the top and **6 pm** on the right. The hand uses the current second, with fractional pixel shading. It redraws every 15 seconds on the normal dial and every second in zoom.
+**Midnight** sits at the bottom, **6 am** on the left, **noon** at the top and **6 pm** on the right. The hand uses the current second, with fractional pixel shading. It redraws every minute on the normal dial and every second in zoom.
 
 - **Daylight** defaults to white and night to black. A blend of the two marks estimated civil twilight.
 - **Battery** wraps around the centre pin. The arc turns red at 20% or below.
@@ -64,7 +64,7 @@ The lavender arc runs clockwise from moonrise to moonset. When the Moon is below
 
 Choose **Off** and save to stop the calculations, remove the lunar indicators and clear the watch’s lunar cache. Rain, tides and daylight keep their existing settings.
 
-The phone uses [Astronomy Engine](https://github.com/cosinekitty/astronomy) and the existing location fix. The preview illustrates the arc with sample data. If the watch has no usable lunar interval, it requests a lunar update every 15 minutes while tracking is enabled. This requires no weather request. The watch can use cached intervals for up to 48 hours. Times are rounded to the nearest minute and assume a clear horizon.
+The phone calculates lunar phase, rise, set and altitude locally from the existing location fix. The preview illustrates the arc with sample data. If the watch has no usable lunar interval, it requests a lunar update every 15 minutes while tracking is enabled. This requires no weather request. The watch can use cached intervals for up to 48 hours. Times are rounded to the nearest minute and assume a clear horizon.
 
 ## Tides
 

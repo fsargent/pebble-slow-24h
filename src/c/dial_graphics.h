@@ -15,11 +15,11 @@ static void invalidate_background(void) {
 
 static bool restore_background(GContext *ctx, GPoint center, int scale, bool details) {
   // Incoming settings and forecasts invalidate the cache in receive().
-  // Only the viewport, tide width and lunar interval can change in between.
+  // Only the viewport, tide/AM-PM details and lunar interval can change in between.
   static GPoint previous;
   static int previous_scale, previous_moon;
   static bool previous_details, previous_polar, previous_above;
-  if (gpoint_equal(&center, &previous) && scale == previous_scale && details == previous_details &&
+  if (background && gpoint_equal(&center, &previous) && scale == previous_scale && details == previous_details &&
       moon_index == previous_moon && moon_polar == previous_polar && moon_above == previous_above &&
       frame_cache_draw(background, ctx)) return true;
   invalidate_background();

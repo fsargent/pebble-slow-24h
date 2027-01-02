@@ -62,7 +62,8 @@ typedef struct {
   unsigned id;
 } ZoneRay;
 
-static bool zone_lines(GContext *ctx, GPoint center, int r, int minute, int32_t a, int32_t utc) {
+static bool zone_lines(GContext *ctx, GPoint center, int r, int minute, int32_t a, int32_t utc,
+                       int32_t *extra_angles, int *extra_pads, int *extra_count) {
   ZoneRay rays[HAND_COUNT - 1];
   int count = 0;
   for (int slot = 1; slot < HAND_COUNT; ++slot) {
@@ -72,13 +73,16 @@ static bool zone_lines(GContext *ctx, GPoint center, int r, int minute, int32_t 
     int i = 0;
     while (i < count && rays[i].t != t) ++i;
     if (i < count) continue;
-    int32_t dir = (a + TRIG_MAX_ANGLE + (int64_t)(t - minute) * TRIG_MAX_ANGLE / 1440) % TRIG_MAX_ANGLE;
+    int32_t dir = (a + ((t - minute + 1440) % 1440) * 2048 / 45) % TRIG_MAX_ANGLE;
     rays[count++] = (ZoneRay){.dir = dir, .slot = slot, .t = t, .id = id};
   }
+  if (extra_count) *extra_count = count;
   if (!count) return false;
   for (int i = 0; i < count; ++i) {
     ZoneRay *ray = &rays[i];
     hand_stroke(ctx, center, r, ray->t, ray->dir, 1, false, &hands[ray->slot]);
+    if (extra_angles) extra_angles[i] = ray->dir;
+    if (extra_pads) extra_pads[i] = (hands[ray->slot].style & THICK ? 5 : 3) + 2;
   }
   bool near_meridiem = false;
 #ifdef PBL_PLATFORM_GABBRO

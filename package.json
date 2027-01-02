@@ -1,13 +1,12 @@
 {
   "name": "SingleHanded",
   "author": "fsargent",
-  "version": "2.0.5",
+  "version": "2.0.6",
   "keywords": [
     "pebble-app"
   ],
   "private": true,
   "dependencies": {
-    "astronomy-engine": "2.1.19",
     "@pblkit/pebble-fctx": "2.1.0",
     "@pblkit/pebble-frame-cache": "1.0.0"
   },
@@ -78,12 +77,6 @@
     "resources": {
       "media": [
         {
-          "type": "font",
-          "name": "ZOOM_DIGITS_52",
-          "file": "DejaVuSans.ttf",
-          "characterRegex": "[0-9]"
-        },
-        {
           "type": "bitmap",
           "name": "QUIET_MOUSE",
           "file": "images/mouse-18.png",
@@ -144,6 +137,7 @@
     ]
   },
   "devDependencies": {
-    "@pblkit/pebble-fctx-compiler": "2.0.2"
+    "@pblkit/pebble-fctx-compiler": "2.0.2",
+    "astronomy-engine": "2.1.19"
   }
 }

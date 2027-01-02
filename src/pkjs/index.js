@@ -290,10 +290,8 @@ Pebble.addEventListener('showConfiguration', function() {
     '<small>Rain refreshes every 30 minutes. Bars use the rainfall minimum. Rim uses minimum chance.</small></div></div>' +
     '<button id="save">Save</button>' +
     '<p><small>Open-Meteo uses your location for daylight and forecasts. Only Tides uses its marine service.</small></p>' +
-    '<script>' + config.astronomy + '</script>' +
-    '<script>var previewClock=' + config.preview + ';var previewLocation=' + JSON.stringify(previewLocation || null) +
-    ';var previewMoon=(function(module,require){' + config.moon + ';return module.exports;})({},function(){return Astronomy;});' +
-    'var previewRules=' + JSON.stringify(config.zones.rules) + ';var dial=(' + config.dial + ')(' + colors + ',' + JSON.stringify(config.swatches) + ');</script>' +
+    '<script>var previewMoon=(function(module){' + config.moon + ';return module.exports;})({});var Astronomy=previewMoon.Astronomy;var previewClock=' + config.preview + ';var previewLocation=' + JSON.stringify(previewLocation || null) +
+    ';var previewRules=' + JSON.stringify(config.zones.rules) + ';var dial=(' + config.dial + ')(' + colors + ',' + JSON.stringify(config.swatches) + ');</script>' +
     '<script>var handValue=' + JSON.stringify(hands) + ';(' + config.picker + ')(' + JSON.stringify(zoneChoices()) + ',dial);</script>' +
     '<script>var tideSwitch=document.getElementById("tides"),overlay=document.getElementById("overlay");' +
     'function forecastOptions(){document.getElementById("forecastOptions").hidden=!overlay.checked;document.getElementById("filters").hidden=tideSwitch.checked;}' +
